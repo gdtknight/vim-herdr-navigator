@@ -1,5 +1,8 @@
 # Build artifacts
-bin/herdr-nav
+!/Makefile
+!/bin/
+!/bin/herdr-nav.sh
+/bin/herdr-nav
 *.o
 *.out
 *.dSYM/
