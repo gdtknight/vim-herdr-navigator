@@ -57,7 +57,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$DIRECTION" in
-  left|down|up|right) ;;
+  left)  DEFAULT_KEY="ctrl+h" ;;
+  down)  DEFAULT_KEY="ctrl+j" ;;
+  up)    DEFAULT_KEY="ctrl+k" ;;
+  right) DEFAULT_KEY="ctrl+l" ;;
   *)
     printf 'herdr-nav: invalid or missing direction\n' >&2
     usage >&2
@@ -73,6 +76,244 @@ case "$ZOOM_MODE" in
     ;;
 esac
 
-: "$FOCUS_ONLY" "$KEY_OVERRIDE"
-printf 'herdr-nav: POSIX sh router not yet implemented (scaffolding stub)\n' >&2
-exit 1
+KEY="${KEY_OVERRIDE:-$DEFAULT_KEY}"
+
+# Stale HERDR_BIN_PATH guard (handles `herdr update` deleted binary inode)
+HERDR_BIN="${HERDR_BIN_PATH:-}"
+if [ -z "$HERDR_BIN" ] || [ ! -x "$HERDR_BIN" ]; then
+  HERDR_BIN="$(command -v herdr 2>/dev/null || true)"
+fi
+if [ -z "$HERDR_BIN" ]; then
+  printf 'herdr-nav: no usable herdr binary found\n' >&2
+  exit 127
+fi
+
+PANE_ID="${HERDR_PANE_ID:-${HERDR_ACTIVE_PANE_ID:-}}"
+
+# Validate optional HERDR_NAV_PASSTHROUGH_RE without crashing awk
+PASS_RE="${HERDR_NAV_PASSTHROUGH_RE:-}"
+if [ -n "$PASS_RE" ]; then
+  if ! printf '' | awk -v r="$PASS_RE" 'BEGIN { if ("" ~ r) {} }' 2>/dev/null; then
+    printf 'herdr-nav: ignoring invalid HERDR_NAV_PASSTHROUGH_RE regex\n' >&2
+    PASS_RE=""
+  fi
+fi
+
+# Strict character-level POSIX/BSD awk JSON path parser.
+# Mode "process": prints "MATCH <pane_id>" or "NOMATCH <pane_id>"
+# Mode "zoom":    prints "ZOOMED" or "UNZOOMED"
+parse_json_awk() {
+  awk -v mode="$1" -v pass_re="$2" '
+  BEGIN {
+    vim_re = "^g?(view|l?n?vim?x?)(diff)?$"
+    pass_re = tolower(pass_re)
+    matched = 0
+    resolved_pane = ""
+    zoomed = 0
+    buf = ""
+  }
+  {
+    buf = buf $0 "\n"
+  }
+  function skip_ws() {
+    while (pos <= n) {
+      ch = substr(buf, pos, 1)
+      if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n") pos++
+      else break
+    }
+  }
+  function parse_string(    out, ch, esc) {
+    if (substr(buf, pos, 1) != "\"") return ""
+    pos++
+    out = ""
+    while (pos <= n) {
+      ch = substr(buf, pos, 1)
+      pos++
+      if (ch == "\"") return out
+      if (ch == "\\") {
+        if (pos > n) return out
+        esc = substr(buf, pos, 1)
+        pos++
+        if (esc == "\"" || esc == "\\" || esc == "/") out = out esc
+        else if (esc == "n") out = out "\n"
+        else if (esc == "r") out = out "\r"
+        else if (esc == "t") out = out "\t"
+        else if (esc == "u") {
+          pos += 4
+          out = out "?"
+        } else {
+          out = out esc
+        }
+      } else {
+        out = out ch
+      }
+    }
+    return out
+  }
+  function test_candidate(raw, strip_path,    s, idx) {
+    s = raw
+    if (strip_path) {
+      while ((idx = index(s, "/")) > 0) {
+        s = substr(s, idx + 1)
+      }
+      while (substr(s, 1, 1) == "-") {
+        s = substr(s, 2)
+      }
+    }
+    if (s == "") return
+    s = tolower(s)
+    if (s ~ vim_re) matched = 1
+    else if (pass_re != "" && s ~ pass_re) matched = 1
+  }
+  function parse_object(    k, ch) {
+    pos++
+    skip_ws()
+    if (substr(buf, pos, 1) == "}") { pos++; return }
+    while (pos <= n) {
+      skip_ws()
+      k = parse_string()
+      skip_ws()
+      if (substr(buf, pos, 1) == ":") pos++
+      depth++
+      path[depth] = k
+      parse_value()
+      depth--
+      skip_ws()
+      ch = substr(buf, pos, 1)
+      if (ch == ",") { pos++; continue }
+      if (ch == "}") { pos++; return }
+      return
+    }
+  }
+  function parse_array(    ch) {
+    pos++
+    skip_ws()
+    if (substr(buf, pos, 1) == "]") { pos++; return }
+    while (pos <= n) {
+      depth++
+      path[depth] = "*"
+      parse_value()
+      depth--
+      skip_ws()
+      ch = substr(buf, pos, 1)
+      if (ch == ",") { pos++; continue }
+      if (ch == "]") { pos++; return }
+      return
+    }
+  }
+  function parse_value(    ch, val) {
+    skip_ws()
+    ch = substr(buf, pos, 1)
+    if (ch == "{") { parse_object(); return }
+    if (ch == "[") { parse_array(); return }
+    if (ch == "\"") {
+      val = parse_string()
+      if (mode == "process") {
+        if (depth == 3 && path[1] == "result" && path[2] == "process_info" && path[3] == "pane_id") {
+          resolved_pane = val
+        } else if (depth == 5 && path[1] == "result" && path[2] == "process_info" && path[3] == "foreground_processes" && path[4] == "*") {
+          if (path[5] == "name") test_candidate(val, 0)
+          else if (path[5] == "argv0") test_candidate(val, 1)
+        }
+      }
+      return
+    }
+    if (substr(buf, pos, 4) == "true") {
+      pos += 4
+      if (mode == "zoom" && depth == 3 && path[1] == "result" && path[2] == "layout" && path[3] == "zoomed") {
+        zoomed = 1
+      }
+      return
+    }
+    if (substr(buf, pos, 5) == "false") {
+      pos += 5
+      return
+    }
+    if (substr(buf, pos, 4) == "null") {
+      pos += 4
+      return
+    }
+    while (pos <= n) {
+      ch = substr(buf, pos, 1)
+      if (ch == "," || ch == "}" || ch == "]" || ch == " " || ch == "\t" || ch == "\r" || ch == "\n") break
+      pos++
+    }
+  }
+  END {
+    n = length(buf)
+    pos = 1
+    depth = 0
+    parse_value()
+    if (mode == "process") {
+      printf "%s %s\n", (matched ? "MATCH" : "NOMATCH"), resolved_pane
+    } else if (mode == "zoom") {
+      printf "%s\n", (zoomed ? "ZOOMED" : "UNZOOMED")
+    }
+  }
+  '
+}
+
+# Step 1: Process detection (unless --focus-only)
+if [ "$FOCUS_ONLY" -eq 0 ]; then
+  if [ -n "$PANE_ID" ]; then
+    pi_out=$("$HERDR_BIN" pane process-info --pane "$PANE_ID")
+  else
+    pi_out=$("$HERDR_BIN" pane process-info)
+  fi
+  parsed=$(printf '%s\n' "$pi_out" | parse_json_awk "process" "$PASS_RE")
+  status_word=${parsed%% *}
+  resolved_id=${parsed#* }
+  if [ "$resolved_id" = "$parsed" ]; then
+    resolved_id=""
+  fi
+  if [ "$status_word" = "MATCH" ]; then
+    target_pane="${PANE_ID:-$resolved_id}"
+    if [ -z "$target_pane" ]; then
+      printf 'herdr-nav: cannot forward key without resolved pane_id\n' >&2
+      exit 1
+    fi
+    "$HERDR_BIN" pane send-keys "$target_pane" "$KEY" >/dev/null
+    exit 0
+  fi
+fi
+
+# Step 2: Optional zoom handling
+if [ "$ZOOM_MODE" = "disable" ] || [ "$ZOOM_MODE" = "unzoom" ]; then
+  layout_out=""
+  if [ -n "$PANE_ID" ]; then
+    layout_out=$("$HERDR_BIN" pane layout --pane "$PANE_ID" 2>/dev/null || true)
+  else
+    layout_out=$("$HERDR_BIN" pane layout 2>/dev/null || true)
+  fi
+  if [ -n "$layout_out" ]; then
+    zstate=$(printf '%s\n' "$layout_out" | parse_json_awk "zoom" "")
+    if [ "$zstate" = "ZOOMED" ]; then
+      if [ "$ZOOM_MODE" = "disable" ]; then
+        if [ "$FOCUS_ONLY" -eq 1 ]; then
+          printf '{"result":{"type":"pane_focus_direction","focus":{"changed":false,"reason":"zoomed"}}}\n'
+        fi
+        exit 0
+      fi
+      if [ -n "$PANE_ID" ]; then
+        "$HERDR_BIN" pane zoom --pane "$PANE_ID" --off >/dev/null
+      else
+        "$HERDR_BIN" pane zoom --off >/dev/null
+      fi
+    fi
+  fi
+fi
+
+# Step 3: Focus neighboring pane
+if [ "$FOCUS_ONLY" -eq 1 ]; then
+  if [ -n "$PANE_ID" ]; then
+    exec "$HERDR_BIN" pane focus --direction "$DIRECTION" --pane "$PANE_ID"
+  else
+    exec "$HERDR_BIN" pane focus --direction "$DIRECTION" --current
+  fi
+else
+  if [ -n "$PANE_ID" ]; then
+    "$HERDR_BIN" pane focus --direction "$DIRECTION" --pane "$PANE_ID" >/dev/null
+  else
+    "$HERDR_BIN" pane focus --direction "$DIRECTION" --current >/dev/null
+  fi
+fi
