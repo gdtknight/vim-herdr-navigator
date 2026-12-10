@@ -1,0 +1,347 @@
+-- Headless Neovim 0.10+ unit & Mock Unix Socket tests for vim-herdr-navigator
+-- Run: nvim --headless -u NONE -l tests/test_nvim.lua
+
+local root = vim.fn.getcwd()
+vim.opt.runtimepath:prepend(root)
+
+local config = require("herdr_navigator.config")
+local herdr_tui = require("herdr_navigator.mux.herdr_tui")
+local mux = require("herdr_navigator.mux")
+local navigator = require("herdr_navigator.navigator")
+local init = require("herdr_navigator")
+
+local passed = 0
+
+local function assert_eq(actual, expected, msg)
+  if actual ~= expected then
+    error(string.format("[FAIL] %s: expected %s, got %s", msg, vim.inspect(expected), vim.inspect(actual)), 2)
+  end
+end
+
+local function assert_true(cond, msg)
+  if not cond then
+    error("[FAIL] " .. msg, 2)
+  end
+end
+
+local function pass(name)
+  passed = passed + 1
+  print("[PASS] nvim: " .. name)
+end
+
+local function clear_env()
+  vim.env.HERDR_ENV = nil
+  vim.env.HERDR_PANE_ID = nil
+  vim.env.HERDR_ACTIVE_PANE_ID = nil
+  vim.env.HERDR_SOCKET_PATH = nil
+  vim.env.HERDR_BIN_PATH = nil
+  vim.env.TMUX = nil
+end
+
+local function reset_state()
+  clear_env()
+  config.reset_for_test()
+  herdr_tui.reset_for_test()
+  vim.g.herdr_navigator_no_mappings = nil
+  vim.g.herdr_navigator_save_on_switch = nil
+  vim.g.herdr_navigator_zoom_behavior = nil
+  vim.g.herdr_navigator_mux_priority = nil
+  vim.cmd("silent! %bwipeout!")
+  vim.cmd("silent! only")
+end
+
+--- Start an in-process libuv Unix domain socket mock server (request-per-connection).
+local function start_mock_server(handler)
+  local sock_dir = vim.fn.tempname()
+  vim.fn.mkdir(sock_dir, "p")
+  local sock_path = sock_dir .. "/herdr.sock"
+
+  local server = vim.uv.new_pipe(false)
+  local ok_bind, bind_err = pcall(function()
+    assert(server:bind(sock_path))
+  end)
+  if not ok_bind then
+    server:close()
+    vim.fn.delete(sock_dir, "rf")
+    return nil, nil, tostring(bind_err)
+  end
+
+  local requests = {}
+  server:listen(16, function(err)
+    if err then
+      return
+    end
+    local client = vim.uv.new_pipe(false)
+    server:accept(client)
+    local buf = ""
+    client:read_start(function(rerr, chunk)
+      if rerr or not chunk then
+        if not client:is_closing() then
+          client:close()
+        end
+        return
+      end
+      buf = buf .. chunk
+      local nl = buf:find("\n", 1, true)
+      if nl then
+        local line = buf:sub(1, nl - 1)
+        local ok_dec, req = pcall(vim.json.decode, line)
+        if ok_dec and type(req) == "table" then
+          requests[#requests + 1] = req
+          local resp = handler(req, client)
+          if resp ~= nil then
+            client:write(vim.json.encode(resp) .. "\n", function()
+              if not client:is_closing() then
+                client:close()
+              end
+            end)
+          end
+        else
+          client:close()
+        end
+      end
+    end)
+  end)
+
+  local function stop()
+    if not server:is_closing() then
+      server:close()
+    end
+    vim.fn.delete(sock_dir, "rf")
+  end
+
+  return sock_path, requests, nil, stop
+end
+
+-- 1. Internal split navigation + count support
+reset_state()
+init.setup({ no_mappings = true })
+vim.cmd("vsplit")
+vim.cmd("vsplit")
+local w_left = vim.api.nvim_get_current_win()
+navigator.navigate("right", { count = 2 })
+local w_right = vim.api.nvim_get_current_win()
+assert_true(w_right ~= w_left, "should move across 2 vertical splits")
+navigator.navigate("left", { count = 2 })
+assert_eq(vim.api.nvim_get_current_win(), w_left, "should move back 2 splits")
+pass("internal split movement with count")
+
+-- 2. Floating window protection
+reset_state()
+init.setup({ no_mappings = true, disable_in_floating_window = true })
+vim.env.HERDR_PANE_ID = "w1:p1"
+local float_buf = vim.api.nvim_create_buf(false, true)
+local float_win = vim.api.nvim_open_win(float_buf, true, {
+  relative = "editor",
+  width = 20,
+  height = 5,
+  row = 1,
+  col = 1,
+})
+assert_true(navigator.is_floating(float_win), "window should be detected as floating")
+local moved = navigator.navigate("left")
+assert_eq(moved, false, "floating window should block navigation")
+vim.api.nvim_win_close(float_win, true)
+pass("disable_in_floating_window blocks floating exit")
+
+-- 3. ignore_filetypes & ignore_buftypes passthrough
+reset_state()
+init.setup({
+  no_mappings = false,
+  ignore_filetypes = { "TelescopePrompt" },
+  ignore_buftypes = { "prompt" },
+})
+local buf = vim.api.nvim_get_current_buf()
+vim.bo[buf].filetype = "TelescopePrompt"
+assert_true(navigator.should_passthrough(buf), "TelescopePrompt should passthrough")
+vim.bo[buf].filetype = "lua"
+vim.bo[buf].buftype = "prompt"
+assert_true(navigator.should_passthrough(buf), "prompt buftype should passthrough")
+vim.bo[buf].buftype = ""
+assert_eq(navigator.should_passthrough(buf), false, "normal lua buffer should not passthrough")
+pass("ignore_filetypes & ignore_buftypes passthrough detection")
+
+-- 4. setup({ no_mappings = true }) and VimEnter non-clobbering behavior
+reset_state()
+pcall(vim.keymap.del, "n", "<C-h>")
+vim.keymap.set("n", "<C-h>", "<Nop>", { desc = "user custom mapping" })
+init._on_vim_enter()
+assert_eq(vim.fn.maparg("<C-h>", "n"), "<Nop>", "VimEnter must not clobber existing user mapping")
+assert_true(vim.fn.maparg("<C-l>", "n") ~= "", "VimEnter should map unmapped <C-l>")
+pass("VimEnter registers only unmapped keys without clobbering user mappings")
+
+-- 5. mux_priority (herdr_first vs tmux_first)
+reset_state()
+vim.env.HERDR_PANE_ID = "w1:p1"
+vim.env.TMUX = "/tmp/tmux-1000/default,123,0"
+local cfg_hf = config.apply({ no_mappings = true, mux_priority = "herdr_first" })
+local name_hf = mux.resolve_backend(cfg_hf)
+assert_eq(name_hf, "herdr_tui", "herdr_first should pick herdr_tui")
+local cfg_tf = config.apply({ no_mappings = true, mux_priority = "tmux_first" })
+local name_tf = mux.resolve_backend(cfg_tf)
+assert_eq(name_tf, "tmux", "tmux_first should pick tmux")
+pass("mux_priority resolves herdr_first and tmux_first accurately")
+
+-- 6. config_snippet contains plugin_action and shell alternative
+reset_state()
+local snippet = init.config_snippet()
+assert_true(snippet:find("herdr plugin link", 1, true) ~= nil, "snippet should include herdr plugin link")
+assert_true(snippet:find('type = "plugin_action"', 1, true) ~= nil, "snippet should include plugin_action")
+assert_true(snippet:find("bin/herdr-nav left", 1, true) ~= nil, "snippet should include shell alternative")
+pass(":HerdrNavigatorConfig snippet generation")
+
+-- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
+reset_state()
+local sock_path, reqs, bind_err, stop_srv = start_mock_server(function(req)
+  if req.method == "pane.focus_direction" then
+    return {
+      id = req.id,
+      result = {
+        type = "pane_focus_direction",
+        focus = { changed = true, source_pane_id = "w1:p1", focused_pane_id = "w1:p2" },
+      },
+    }
+  end
+  return { id = req.id, result = { type = "ok" } }
+end)
+
+if not sock_path then
+  print("[SKIP] Unix socket bind unavailable in sandbox (" .. tostring(bind_err) .. ")")
+else
+  -- 7a. preserve mode + save_on_switch="update" on modified named file
+  local tmp_file = vim.fn.tempname() .. ".txt"
+  vim.fn.writefile({ "initial" }, tmp_file)
+  vim.cmd("edit " .. vim.fn.fnameescape(tmp_file))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "modified" })
+  assert_true(vim.bo.modified, "buffer should be modified before switch")
+
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sock_path
+  init.setup({ no_mappings = true, zoom_behavior = "preserve", save_on_switch = "update" })
+  navigator.navigate("right")
+  local ok_wait = vim.wait(1000, function()
+    return #reqs >= 1 and not vim.bo.modified
+  end, 10)
+  assert_true(ok_wait, "preserve focus should complete and save modified buffer")
+  assert_eq(reqs[1].method, "pane.focus_direction")
+  assert_eq(reqs[1].params.direction, "right")
+  assert_eq(reqs[1].params.pane_id, "w1:p1")
+  assert_eq(vim.fn.readfile(tmp_file)[1], "modified", "file on disk should be saved")
+  vim.fn.delete(tmp_file)
+  stop_srv()
+  pass("vim.uv socket preserve + save_on_switch on changed=true")
+
+  -- 7b. zoom_behavior = "disable" blocks focus and does NOT save
+  reset_state()
+  local tmp_file2 = vim.fn.tempname() .. ".txt"
+  vim.fn.writefile({ "before" }, tmp_file2)
+  vim.cmd("edit " .. vim.fn.fnameescape(tmp_file2))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+
+  local sp2, reqs2, _, stop2 = start_mock_server(function(req)
+    if req.method == "pane.layout" then
+      return { id = req.id, result = { type = "pane_layout", layout = { zoomed = true } } }
+    end
+    error("Unexpected method in zoom disable: " .. tostring(req.method))
+  end)
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp2
+  init.setup({ no_mappings = true, zoom_behavior = "disable", save_on_switch = "update" })
+  navigator.navigate("left")
+  assert_true(vim.wait(1000, function() return #reqs2 >= 1 and not herdr_tui.is_in_flight() end, 10), "layout request should settle")
+  assert_eq(#reqs2, 1, "disable must only send pane.layout")
+  assert_true(vim.bo.modified, "buffer must NOT be saved when zoom disable blocks switch")
+  vim.fn.delete(tmp_file2)
+  stop2()
+  pass("vim.uv socket zoom_behavior=disable blocks focus and skips save")
+
+  -- 7c. zoom_behavior = "unzoom" calls layout -> zoom(off) -> focus_direction
+  reset_state()
+  local sp3, reqs3, _, stop3 = start_mock_server(function(req)
+    if req.method == "pane.layout" then
+      return { id = req.id, result = { type = "pane_layout", layout = { zoomed = true } } }
+    elseif req.method == "pane.zoom" then
+      return { id = req.id, result = { type = "pane_zoom", zoom = { changed = true, zoomed = false } } }
+    elseif req.method == "pane.focus_direction" then
+      return { id = req.id, result = { type = "pane_focus_direction", focus = { changed = true } } }
+    end
+    return { id = req.id, result = { type = "ok" } }
+  end)
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp3
+  init.setup({ no_mappings = true, zoom_behavior = "unzoom" })
+  navigator.navigate("down")
+  assert_true(vim.wait(1000, function() return #reqs3 == 3 and not herdr_tui.is_in_flight() end, 10), "unzoom chain should complete")
+  assert_eq(reqs3[1].method, "pane.layout")
+  assert_eq(reqs3[2].method, "pane.zoom")
+  assert_eq(reqs3[2].params.mode, "off")
+  assert_eq(reqs3[3].method, "pane.focus_direction")
+  stop3()
+  pass("vim.uv socket zoom_behavior=unzoom calls layout -> zoom(off) -> focus")
+
+  -- 7d. In-flight single-request guard blocks rapid duplicate requests
+  reset_state()
+  local sp4, reqs4, _, stop4 = start_mock_server(function(req, client)
+    -- Delay reply by 80ms so second rapid navigate() hits in_flight guard
+    local t = vim.uv.new_timer()
+    t:start(80, 0, function()
+      t:stop()
+      t:close()
+      if not client:is_closing() then
+        client:write(
+          vim.json.encode({
+            id = req.id,
+            result = { type = "pane_focus_direction", focus = { changed = true } },
+          }) .. "\n",
+          function()
+            if not client:is_closing() then
+              client:close()
+            end
+          end
+        )
+      end
+    end)
+    return nil
+  end)
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp4
+  init.setup({ no_mappings = true, zoom_behavior = "preserve", socket_timeout_ms = 500 })
+  local first_ok = herdr_tui.navigate("left", config.get())
+  local second_ok = herdr_tui.navigate("left", config.get())
+  assert_eq(first_ok, true, "first request should be accepted")
+  assert_eq(second_ok, false, "concurrent duplicate request should be dropped by in-flight guard")
+  assert_true(vim.wait(1000, function() return not herdr_tui.is_in_flight() end, 10), "in-flight guard should clear after reply")
+  assert_eq(#reqs4, 1, "only 1 socket request should be sent")
+  stop4()
+  pass("in-flight guard prevents rapid duplicate navigation")
+
+  -- 7e. Socket failure falls back to CLI cleanly (no E5560) and respects notify_once
+  reset_state()
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = "/tmp/nonexistent-herdr-nav-test.sock"
+  vim.env.HERDR_BIN_PATH = "/tmp/nonexistent-herdr-binary"
+  local orig_path = vim.env.PATH
+  local orig_resolve_router = herdr_tui.resolve_router_bin
+  herdr_tui.resolve_router_bin = function() return nil end
+  vim.env.PATH = "/nonexistent-empty-dir"
+  local notify_count = 0
+  local orig_notify = vim.notify
+  vim.notify = function() notify_count = notify_count + 1 end
+
+  init.setup({ no_mappings = true, notify_once = true })
+  local done1, done2 = false, false
+  herdr_tui.navigate("left", config.get(), function() done1 = true end)
+  assert_true(vim.wait(1000, function() return done1 end, 10), "first fallback failure should finish")
+  herdr_tui.navigate("left", config.get(), function() done2 = true end)
+  assert_true(vim.wait(1000, function() return done2 end, 10), "second fallback failure should finish")
+  vim.wait(50)
+
+  vim.notify = orig_notify
+  vim.env.PATH = orig_path
+  herdr_tui.resolve_router_bin = orig_resolve_router
+  assert_eq(notify_count, 1, "notify_once should emit warning only once per error key")
+  assert_true(herdr_tui.get_last_error() ~= nil, "last_error should be recorded for :checkhealth")
+  pass("fallback error debounce (notify_once) + last_error recording without E5560")
+end
+
+print(string.format("[OK] All %d Neovim headless tests passed.", passed))
