@@ -1,0 +1,18 @@
+# Build artifacts
+bin/herdr-nav
+*.o
+*.out
+*.dSYM/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Local secrets & runtime scratch
+.env
+.env.*
+*.log
+tmp/
