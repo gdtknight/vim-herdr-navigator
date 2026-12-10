@@ -1,0 +1,139 @@
+*herdr-navigator.txt*   Seamless Ctrl+h/j/k/l navigation for Herdr & Vim/Neovim
+
+==============================================================================
+CONTENTS                                            *herdr-navigator-contents*
+
+    1. Introduction ............................ |herdr-navigator-intro|
+    2. Installation & Setup .................... |herdr-navigator-setup|
+    3. Commands ................................ |herdr-navigator-commands|
+    4. Options ................................. |herdr-navigator-options|
+    5. Environment Variables ................... |herdr-navigator-env|
+    6. Diagnostics ............................. |herdr-navigator-health|
+
+==============================================================================
+1. INTRODUCTION                                        *herdr-navigator-intro*
+
+vim-herdr-navigator unifies window split navigation inside Neovim/Vim and pane
+navigation inside Herdr TUI using `Ctrl+h/j/k/l`.
+
+Architecture highlights:
+- Editor -> Herdr: direct Unix domain socket (~0.5ms, 0 forks) via
+  `vim.uv.new_pipe()` (Neovim 0.10+) or `ch_open('unix:...')` (Classic Vim),
+  with automatic fallback to `bin/herdr-nav --focus-only` and stale-safe
+  `herdr` CLI.
+- Herdr -> Editor: zero-dependency C99 Unix socket router (`bin/herdr-nav`,
+  ~5.8ms) with automatic `jq`-free POSIX `sh` fallback (`bin/herdr-nav.sh`).
+- Coexists with tmux (`$TMUX`) via `:TmuxNavigate*` delegation or direct
+  `tmux select-pane`.
+
+==============================================================================
+2. INSTALLATION & SETUP                                *herdr-navigator-setup*
+
+Neovim (lazy.nvim): >lua
+    {
+      "gdtknight/vim-herdr-navigator",
+      build = "make",
+      opts = {},
+    }
+<
+Classic Vim (vim-plug): >vim
+    Plug 'gdtknight/vim-herdr-navigator', { 'do': 'make' }
+<
+Link the Herdr plugin once: >sh
+    herdr plugin link /path/to/vim-herdr-navigator
+<
+Run `:HerdrNavigatorConfig` inside Neovim/Vim to print the exact TOML
+keybinding snippets for `~/.config/herdr/config.toml`.
+
+==============================================================================
+3. COMMANDS                                         *herdr-navigator-commands*
+
+:HerdrNavigateLeft                                         *:HerdrNavigateLeft*
+:HerdrNavigateDown                                         *:HerdrNavigateDown*
+:HerdrNavigateUp                                             *:HerdrNavigateUp*
+:HerdrNavigateRight                                       *:HerdrNavigateRight*
+    Move to the adjacent split in the given direction (respecting `[count]`).
+    At a split edge, delegate focus to Herdr TUI (or tmux when configured).
+
+:HerdrNavigatorConfig                                   *:HerdrNavigatorConfig*
+    Print ready-to-paste `config.toml` snippets for `plugin_action` and
+    `type = "shell"` configurations using the installed plugin root path.
+
+==============================================================================
+4. OPTIONS                                           *herdr-navigator-options*
+
+Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
+
+    no_mappings                 (boolean, default: false)
+        Disable default `<C-h/j/k/l>` mappings.
+
+    terminal_mode               (boolean, default: false)
+        Enable `<C-h/j/k/l>` mappings in `:terminal` mode. Automatically
+        returns to terminal insert mode if navigation does not leave the pane.
+
+    save_on_switch              ("none" | "update" | "wall", default: "none")
+        Save modified normal file buffers after a confirmed Herdr pane switch
+        (`changed == true`). Unnamed, special, and readonly buffers are safely
+        skipped.
+
+    zoom_behavior               ("preserve" | "disable" | "unzoom",
+                                 default: "preserve")
+        Control navigation when the current Herdr pane is zoomed:
+        - "preserve": Keep Herdr's default zoom-preserving switch.
+        - "disable":  Block leaving the zoomed pane.
+        - "unzoom":   Call `pane.zoom(off)` before switching focus.
+
+    disable_in_floating_window  (boolean, default: true)
+        Prevent navigation out of Neovim floating windows.
+
+    ignore_filetypes            (string[], default: {})
+    ignore_buftypes             (string[], default: {})
+        Pass `<C-h/j/k/l>` straight through untouched (`expr = true`,
+        `remap = false`) for matching buffers.
+
+    tmux_fallback               (boolean, default: true)
+        Fall back to tmux when running outside Herdr.
+
+    mux_priority                ("herdr_first" | "tmux_first",
+                                 default: "herdr_first")
+        Precedence when both `$HERDR_PANE_ID` and `$TMUX` are set.
+
+    socket_timeout_ms           (number, default: 100)
+        Unix socket RPC timeout in milliseconds.
+
+    notify_once                 (boolean, default: true)
+        Emit at most one warning notification per error key per session.
+
+Classic Vim globals (`g:herdr_navigator_*`):
+    `g:herdr_navigator_no_mappings`        (default: 0)
+    `g:herdr_navigator_terminal_mode`      (default: 0)
+    `g:herdr_navigator_save_on_switch`     (default: 'none'; 0/1/2 accepted)
+    `g:herdr_navigator_zoom_behavior`      (default: 'preserve')
+    `g:herdr_navigator_ignore_filetypes`   (default: [])
+    `g:herdr_navigator_ignore_buftypes`    (default: [])
+    `g:herdr_navigator_tmux_fallback`      (default: 1)
+    `g:herdr_navigator_mux_priority`       (default: 'herdr_first')
+
+==============================================================================
+5. ENVIRONMENT VARIABLES                                 *herdr-navigator-env*
+
+HERDR_NAV_ZOOM_BEHAVIOR
+    `preserve` (default) | `disable` | `unzoom` for non-Vim Herdr panes.
+
+HERDR_NAV_PASSTHROUGH_RE
+    Extended regular expression (case-insensitive) of additional TUI process
+    names whose pane should receive `Ctrl+h/j/k/l` directly (e.g.
+    `^(lazygit|k9s)$`).
+
+==============================================================================
+6. DIAGNOSTICS                                        *herdr-navigator-health*
+
+In Neovim, run: >vim
+    :checkhealth herdr_navigator
+<
+Checks Neovim version, `bin/herdr-nav` build status (`c99` vs `sh`),
+`HERDR_PANE_ID` / `HERDR_SOCKET_PATH` live `ping`, stale `HERDR_BIN_PATH`,
+and the last recorded navigation error.
+
+==============================================================================
+vim:tw=78:ts=8:ft=help:norl:

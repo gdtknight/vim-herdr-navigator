@@ -59,4 +59,7 @@ status: active
   - 외부 라우터: 단일 C99 소켓 헬퍼(`native/herdr_nav.c`, `cc -O2` 0.3초 빌드, **~5.8ms**) + `jq` 무의존 POSIX `sh` 폴백(`~18ms`), `herdr-plugin.toml`(`plugin_action`) + `type = "shell"` 동시 지원.
   - 에디터 플러그인: **Neovim 0.10+(`lua/`, `vim.uv` 0.5ms) + Classic Vim 8+/9+(`autoload/`, `ch_open('unix:...')` 0.5ms) 3단 최소응답 하이브리드**, `$TMUX` 공존(`mux_priority`), stale `HERDR_BIN_PATH` 방어.
   - MVP 제외(v0.2+): Herdr Desktop(`HC_TERMINAL_ID`), Resize/Swap/Wrap/`<C-\>`.
-- 다음 단계: Git 저장소 초기화 후 [[vim-herdr-navigator-architecture-adr]] 기준 Phase 1 MVP 구현 착수.
+- **Phase 1 MVP 구현 및 검증 완료 (2026-12-11)**:
+  - C99/POSIX `sh` 라우터, Neovim 0.10+ Lua 플러그인, Classic Vim 8+/9+ 3단 백엔드, `$TMUX` 공존, `README.md` / `:help` 문서화 완료.
+  - 자동화 테스트 52/52(Ubuntu+macOS CI) + 실제 격리 `herdr 0.9.5`·`nvim`·`herdr plugin link` E2E 8/8 전체 통과.
+- 다음 단계 (v0.2.0 Phase 2): Herdr Desktop(`HC_TERMINAL_ID`), Resize/Swap/Wrap/`<C-\>`.

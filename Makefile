@@ -4,7 +4,7 @@ TARGET := bin/herdr-nav
 SRC_C := native/herdr_nav.c
 FALLBACK_SH := bin/herdr-nav.sh
 
-.PHONY: all build build-sh lint test clean
+.PHONY: all build build-sh lint test test-e2e clean
 
 all: build
 
@@ -48,6 +48,9 @@ test: build
 	@if [ -f tests/test_vim_socket.py ] && command -v vim >/dev/null 2>&1; then \
 		python3 tests/test_vim_socket.py; \
 	fi
+
+test-e2e: build
+	@python3 tests/test_e2e_herdr.py
 
 clean:
 	@rm -f "$(TARGET)" *.o
