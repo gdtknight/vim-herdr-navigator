@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Integration tests for Classic Vim 3-tier backend (ch_open unix socket + --focus-only fallback)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class MockHerdrServer:
+    def __init__(self, sock_path: Path, handler) -> None:
+        self.sock_path = sock_path
+        self.handler = handler
+        self.requests: list[dict] = []
+        self._stop = threading.Event()
+        self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._srv.bind(str(sock_path))
+        self._srv.listen(8)
+        self._srv.settimeout(0.1)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                buf = b""
+                while b"\n" not in buf:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                if buf:
+                    req = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+                    self.requests.append(req)
+                    resp = self.handler(req)
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+            finally:
+                conn.close()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._srv.close()
+        self._thread.join(timeout=2)
+
+
+def run_vim_script(script_body: str, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    for k in ("HERDR_PANE_ID", "HERDR_ACTIVE_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "TMUX"):
+        env.pop(k, None)
+    env.update(extra_env)
+    with tempfile.NamedTemporaryFile("w", suffix=".vim", delete=False) as tf:
+        tf.write(f"set runtimepath^={ROOT}\n")
+        tf.write("runtime plugin/herdr_navigator.vim\n")
+        tf.write(script_body)
+        tf.write("\nqa!\n")
+        path = tf.name
+    try:
+        return subprocess.run(
+            ["vim", "-Nu", "NONE", "--not-a-term", "-S", path],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    finally:
+        os.unlink(path)
+
+
+def test_01_vim_socket_preserve_and_save() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "herdr.sock"
+        target_file = Path(td) / "doc.txt"
+        target_file.write_text("before\n", encoding="utf-8")
+
+        def h(req):
+            if req["method"] == "pane.focus_direction":
+                return {
+                    "id": req["id"],
+                    "result": {"type": "pane_focus_direction", "focus": {"changed": True}},
+                }
+            return {"id": req["id"], "result": {"type": "ok"}}
+
+        srv = MockHerdrServer(sock, h)
+        srv.start()
+        try:
+            script = f"""
+let g:herdr_navigator_zoom_behavior = 'preserve'
+let g:herdr_navigator_save_on_switch = 'update'
+edit {target_file}
+call setline(1, 'after')
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 80
+  sleep 10m
+  let i += 1
+endwhile
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert [r["method"] for r in srv.requests] == ["pane.focus_direction"], srv.requests
+            assert srv.requests[0]["params"] == {"direction": "right", "pane_id": "w1:p1"}
+            assert target_file.read_text(encoding="utf-8").strip() == "after"
+            print("[PASS] vim-socket: Tier 1 ch_open(unix) preserve + save_on_switch")
+        finally:
+            srv.stop()
+
+
+def test_02_vim_socket_zoom_disable_and_unzoom() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "herdr.sock"
+
+        def h_disable(req):
+            if req["method"] == "pane.layout":
+                return {"id": req["id"], "result": {"type": "pane_layout", "layout": {"zoomed": True}}}
+            raise AssertionError(f"Unexpected in disable: {req}")
+
+        srv = MockHerdrServer(sock, h_disable)
+        srv.start()
+        try:
+            script = """
+let g:herdr_navigator_zoom_behavior = 'disable'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 80
+  sleep 10m
+  let i += 1
+endwhile
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert [r["method"] for r in srv.requests] == ["pane.layout"]
+            print("[PASS] vim-socket: Tier 1 zoom_behavior=disable blocks focus")
+        finally:
+            srv.stop()
+
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "herdr.sock"
+
+        def h_unzoom(req):
+            if req["method"] == "pane.layout":
+                return {"id": req["id"], "result": {"type": "pane_layout", "layout": {"zoomed": True}}}
+            if req["method"] == "pane.zoom":
+                return {"id": req["id"], "result": {"type": "pane_zoom", "zoom": {"changed": True, "zoomed": False}}}
+            if req["method"] == "pane.focus_direction":
+                return {"id": req["id"], "result": {"type": "pane_focus_direction", "focus": {"changed": True}}}
+            return {"id": req["id"], "result": {"type": "ok"}}
+
+        srv = MockHerdrServer(sock, h_unzoom)
+        srv.start()
+        try:
+            script = """
+let g:herdr_navigator_zoom_behavior = 'unzoom'
+call herdr_navigator#navigate('down', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 80
+  sleep 10m
+  let i += 1
+endwhile
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert [r["method"] for r in srv.requests] == [
+                "pane.layout",
+                "pane.zoom",
+                "pane.focus_direction",
+            ], srv.requests
+            print("[PASS] vim-socket: Tier 1 zoom_behavior=unzoom calls layout -> zoom(off) -> focus")
+        finally:
+            srv.stop()
+
+
+def test_03_vim_tier2_fallback_when_socket_unavailable() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        mock_herdr = Path(td) / "herdr"
+        log_file = Path(td) / "calls.log"
+        mock_herdr.write_text(
+            f"""#!/bin/sh
+echo "$@" >> "{log_file}"
+printf '{{"id":"f","result":{{"type":"pane_focus_direction","focus":{{"changed":true}}}}}}\\n'
+""",
+            encoding="utf-8",
+        )
+        mock_herdr.chmod(0o755)
+        script = """
+let g:herdr_navigator_zoom_behavior = 'preserve'
+call herdr_navigator#navigate('up', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+"""
+        proc = run_vim_script(
+            script,
+            {
+                "HERDR_PANE_ID": "w1:p1",
+                "HERDR_SOCKET_PATH": str(Path(td) / "missing.sock"),
+                "HERDR_BIN_PATH": str(mock_herdr),
+            },
+        )
+        assert proc.returncode == 0, proc.stderr
+        calls = log_file.read_text(encoding="utf-8").strip().splitlines()
+        assert any("pane focus --direction up --pane w1:p1" in c for c in calls), calls
+        print("[PASS] vim-socket: socket failure cleanly falls back via --focus-only / CLI")
+
+
+def main() -> None:
+    if not shutil.which("vim"):
+        print("[SKIP] vim not installed")
+        return
+    # Verify vim has +channel
+    chk = subprocess.run(
+        ["vim", "-Nu", "NONE", "--not-a-term", "-es", "-c", "if !has('channel') | cquit 1 | endif", "-c", "qa!"],
+        capture_output=True,
+    )
+    if chk.returncode != 0:
+        print("[SKIP] vim built without +channel")
+        return
+
+    test_01_vim_socket_preserve_and_save()
+    test_02_vim_socket_zoom_disable_and_unzoom()
+    test_03_vim_tier2_fallback_when_socket_unavailable()
+    print("[OK] All 3 Classic Vim socket integration tests passed.")
+
+
+if __name__ == "__main__":
+    main()

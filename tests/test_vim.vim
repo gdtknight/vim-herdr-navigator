@@ -1,0 +1,64 @@
+" Classic Vim headless unit tests for vim-herdr-navigator
+" Run: vim -Nu NONE --not-a-term -es -S tests/test_vim.vim
+
+let s:root = getcwd()
+execute 'set runtimepath^=' . fnameescape(s:root)
+runtime plugin/herdr_navigator.vim
+
+let s:errors = []
+let s:passed = 0
+
+function! s:assert(cond, msg) abort
+  if !a:cond
+    call add(s:errors, '[FAIL] vim: ' . a:msg)
+  else
+    let s:passed += 1
+  endif
+endfunction
+
+" 1. Commands and default mappings registered
+call s:assert(exists(':HerdrNavigateLeft') == 2, 'HerdrNavigateLeft command missing')
+call s:assert(exists(':HerdrNavigatorConfig') == 2, 'HerdrNavigatorConfig command missing')
+call s:assert(!empty(maparg('<C-h>', 'n')), 'default <C-h> mapping missing')
+call s:assert(!empty(maparg('<C-l>', 'n')), 'default <C-l> mapping missing')
+
+" 2. Internal split navigation + count
+let $HERDR_PANE_ID = ''
+let $TMUX = ''
+vsplit
+vsplit
+let s:w1 = win_getid()
+call herdr_navigator#navigate('right', 2)
+let s:w2 = win_getid()
+call s:assert(s:w1 != s:w2, 'should move right across 2 splits')
+call herdr_navigator#navigate('left', 2)
+call s:assert(win_getid() == s:w1, 'should move back left 2 splits')
+only
+
+" 3. ignore_filetypes & ignore_buftypes passthrough
+let g:herdr_navigator_ignore_filetypes = ['qf']
+let g:herdr_navigator_ignore_buftypes = ['prompt']
+setlocal filetype=qf
+call s:assert(herdr_navigator#should_passthrough() == 1, 'qf filetype should passthrough')
+call s:assert(herdr_navigator#expr_map('left', "\<C-h>", 0) ==# "\<C-h>", 'expr_map must return raw key on passthrough')
+setlocal filetype=vim buftype=prompt
+call s:assert(herdr_navigator#should_passthrough() == 1, 'prompt buftype should passthrough')
+setlocal buftype=
+call s:assert(herdr_navigator#should_passthrough() == 0, 'normal vim buffer should not passthrough')
+
+" 4. mux_priority resolution
+let $HERDR_PANE_ID = 'w1:p1'
+let $TMUX = '/tmp/tmux-1000/default,1,0'
+let g:herdr_navigator_mux_priority = 'herdr_first'
+call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_tui', 'herdr_first should pick herdr_tui')
+let g:herdr_navigator_mux_priority = 'tmux_first'
+call s:assert(herdr_navigator#resolve_backend() ==# 'tmux', 'tmux_first should pick tmux')
+let g:herdr_navigator_tmux_fallback = 0
+call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_tui', 'tmux_fallback=0 should skip tmux')
+
+if !empty(s:errors)
+  call writefile(s:errors, '/dev/stderr')
+  cquit 1
+endif
+call writefile(['[OK] All ' . s:passed . ' Classic Vim unit tests passed.'], '/dev/stdout')
+qall!

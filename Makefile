@@ -45,6 +45,9 @@ test: build
 	@if [ -f tests/test_vim.vim ] && command -v vim >/dev/null 2>&1; then \
 		vim -Nu NONE --not-a-term -es -S tests/test_vim.vim; \
 	fi
+	@if [ -f tests/test_vim_socket.py ] && command -v vim >/dev/null 2>&1; then \
+		python3 tests/test_vim_socket.py; \
+	fi
 
 clean:
 	@rm -f "$(TARGET)" *.o
