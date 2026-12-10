@@ -33,7 +33,7 @@
 
 ### 1. 에디터 플러그인 설치
 
-#### `lazy.nvim` (Neovim)
+#### `lazy.nvim` (Neovim / LazyVim)
 
 ```lua
 {
@@ -44,8 +44,17 @@
     -- zoom_behavior = "preserve", -- "preserve" | "disable" | "unzoom"
     -- save_on_switch = "none",    -- "none" | "update" | "wall"
   },
+  -- LazyVim 등 기본 <C-h/j/k/l> 매핑이 있는 배포판에서는 keys 병행 또는 opts 지정 권장
+  keys = {
+    { "<C-h>", "<cmd>HerdrNavigateLeft<cr>",  desc = "Navigate left (vim/herdr)" },
+    { "<C-j>", "<cmd>HerdrNavigateDown<cr>",  desc = "Navigate down (vim/herdr)" },
+    { "<C-k>", "<cmd>HerdrNavigateUp<cr>",    desc = "Navigate up (vim/herdr)" },
+    { "<C-l>", "<cmd>HerdrNavigateRight<cr>", desc = "Navigate right (vim/herdr)" },
+  },
 }
 ```
+
+> 참고: 기존 `nvim-tmux-navigation` 등 `<C-h/j/k/l>`을 바인딩하는 플러그인과 동시 활성화 시 매핑이 충돌할 수 있음. `vim-herdr-navigator`는 `$TMUX` 폴백을 내장하므로 기존 플러그인을 비활성화하거나 `no_mappings`로 분리 권장.
 
 #### `vim-plug` (Neovim / Classic Vim)
 

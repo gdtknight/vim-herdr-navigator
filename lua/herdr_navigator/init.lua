@@ -6,6 +6,24 @@ local M = {}
 function M.setup(opts)
   local cfg = config.apply(opts)
   navigator.register_mappings(cfg, false)
+
+  local group = vim.api.nvim_create_augroup("HerdrNavigatorVeryLazy", { clear = true })
+  if not cfg.no_mappings then
+    vim.api.nvim_create_autocmd("User", {
+      group = group,
+      pattern = "VeryLazy",
+      once = true,
+      callback = function()
+        vim.schedule(function()
+          local latest = config.get()
+          if not latest.no_mappings then
+            navigator.register_mappings(latest, false)
+          end
+        end)
+      end,
+    })
+  end
+
   return cfg
 end
 
