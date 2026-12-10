@@ -1,0 +1,144 @@
+#!/bin/sh
+set -eu
+
+unset HERDR_ENV HERDR_PANE_ID HERDR_ACTIVE_PANE_ID HERDR_SOCKET_PATH HERDR_BIN_PATH HERDR_NAV_PASSTHROUGH_RE HERDR_NAV_ZOOM_BEHAVIOR
+
+TMPDIR_TEST=$(mktemp -d)
+trap 'rm -rf "$TMPDIR_TEST"' EXIT
+
+SH_ROUTER="./bin/herdr-nav.sh"
+MOCK_BIN_DIR="$TMPDIR_TEST/mockbin"
+MOCK_HERDR="$MOCK_BIN_DIR/herdr"
+LOG_FILE="$TMPDIR_TEST/calls.log"
+mkdir -p "$MOCK_BIN_DIR"
+
+fail() {
+  printf '[FAIL] %s\n' "$1" >&2
+  exit 1
+}
+
+pass() {
+  printf '[PASS] sh: %s\n' "$1"
+}
+
+cat <<'EOF' > "$MOCK_HERDR"
+#!/bin/sh
+printf '%s\n' "$*" >> "$MOCK_LOG"
+if [ "$1" = "pane" ] && [ "$2" = "process-info" ]; then
+  printf '%s\n' "$MOCK_PI_JSON"
+  exit 0
+fi
+if [ "$1" = "pane" ] && [ "$2" = "layout" ]; then
+  printf '%s\n' "${MOCK_LAYOUT_JSON:-}"
+  exit 0
+fi
+if [ "$1" = "pane" ] && [ "$2" = "zoom" ]; then
+  printf '{"id":"z","result":{"type":"pane_zoom","zoom":{"changed":true,"zoomed":false}}}\n'
+  exit 0
+fi
+if [ "$1" = "pane" ] && [ "$2" = "focus" ]; then
+  printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true,"focused_pane_id":"w1:p2"}}}\n'
+  exit 0
+fi
+printf '{"id":"ok","result":{"type":"ok"}}\n'
+EOF
+chmod +x "$MOCK_HERDR"
+
+reset_log() {
+  : > "$LOG_FILE"
+}
+
+# 1. nvim forwards send-keys
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":1,"name":"nvim","argv0":"nvim"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" left
+grep -Fq "pane send-keys w1:p1 ctrl+h" "$LOG_FILE" || fail "expected send-keys for nvim"
+pass "nvim forwards pane send-keys ctrl+h"
+
+# 2. cmdline/cwd containing "nvim" does not false-positive
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":2,"name":"grep","argv0":"/usr/bin/grep","cmdline":"grep \"name\":\"nvim\" foo","cwd":"/tmp/nvim-dir"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_ACTIVE_PANE_ID="w1:p1" \
+  "$SH_ROUTER" right
+grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "false positive on cmdline/cwd"
+pass "cmdline/cwd containing nvim does not false-positive"
+
+# 3. Stale HERDR_BIN_PATH falls back to PATH
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":3,"name":"zsh","argv0":"-zsh"}]}}}' \
+HERDR_BIN_PATH="$TMPDIR_TEST/deleted-herdr" PATH="$MOCK_BIN_DIR:$PATH" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" up
+grep -Fq "pane focus --direction up --pane w1:p1" "$LOG_FILE" || fail "stale HERDR_BIN_PATH fallback failed"
+pass "stale HERDR_BIN_PATH falls back to PATH"
+
+# 4. HERDR_NAV_PASSTHROUGH_RE + --key custom key
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":4,"name":"lazygit","argv0":"lazygit"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" HERDR_NAV_PASSTHROUGH_RE='^(LazyGit|k9s)$' \
+  "$SH_ROUTER" --key alt+j down
+grep -Fq "pane send-keys w1:p1 alt+j" "$LOG_FILE" || fail "passthrough + --key failed"
+pass "HERDR_NAV_PASSTHROUGH_RE + --key works"
+
+# 5. Invalid HERDR_NAV_PASSTHROUGH_RE isolated (no awk crash)
+reset_log
+err_out=$(
+  MOCK_LOG="$LOG_FILE" \
+  MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":5,"name":"nvim","argv0":"nvim"}]}}}' \
+  HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" HERDR_NAV_PASSTHROUGH_RE='[invalid' \
+    "$SH_ROUTER" left 2>&1
+)
+grep -Fq "pane send-keys w1:p1 ctrl+h" "$LOG_FILE" || fail "invalid passthrough regex broke nvim matching"
+case "$err_out" in
+  *"ignoring invalid HERDR_NAV_PASSTHROUGH_RE"*) ;;
+  *) fail "expected warning for invalid regex, got: $err_out" ;;
+esac
+pass "invalid HERDR_NAV_PASSTHROUGH_RE isolated without awk crash"
+
+# 6. zoom_behavior=disable blocks focus and prints JSON in --focus-only
+reset_log
+out=$(
+  MOCK_LOG="$LOG_FILE" \
+  MOCK_LAYOUT_JSON='{"id":"l","result":{"type":"pane_layout","layout":{"zoomed":true}}}' \
+  HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --zoom disable left
+)
+if grep -Fq "pane focus" "$LOG_FILE"; then
+  fail "zoom disable should not call pane focus"
+fi
+case "$out" in
+  *'"changed":false'*'"reason":"zoomed"'*) ;;
+  *) fail "unexpected --focus-only zoom disable JSON: $out" ;;
+esac
+pass "zoom disable blocks focus and prints changed=false JSON"
+
+# 7. zoom_behavior=unzoom calls pane zoom --off before focus
+reset_log
+out=$(
+  MOCK_LOG="$LOG_FILE" \
+  MOCK_LAYOUT_JSON='{"id":"l","result":{"type":"pane_layout","layout":{"zoomed":true}}}' \
+  HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --zoom unzoom right
+)
+grep -Fq "pane zoom --pane w1:p1 --off" "$LOG_FILE" || fail "expected pane zoom --off"
+grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "expected pane focus after unzoom"
+case "$out" in
+  *'"changed":true'*) ;;
+  *) fail "expected changed=true JSON stdout, got: $out" ;;
+esac
+pass "zoom unzoom calls pane zoom --off then pane focus with JSON stdout"
+
+# 8. null HERDR_PANE_ID recovers pane_id from process-info JSON
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w7:p9","foreground_processes":[{"pid":6,"name":"vim","argv0":"/usr/bin/vim"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" \
+  "$SH_ROUTER" down
+grep -Fq "pane send-keys w7:p9 ctrl+j" "$LOG_FILE" || fail "failed to recover pane_id from JSON"
+pass "null pane_id recovered from process-info response"
+
+printf '[OK] All 8 POSIX sh fallback router tests passed.\n'
