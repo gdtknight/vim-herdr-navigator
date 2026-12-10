@@ -122,8 +122,8 @@ function M.plugin_root()
   if src:sub(1, 1) == "@" then
     src = src:sub(2)
   end
-  -- lua/herdr_navigator/config.lua -> 3 levels up
-  return vim.fn.fnamemodify(src, ":p:h:h:h:h")
+  -- lua/herdr_navigator/config.lua -> 3 levels up to plugin root
+  return vim.fn.fnamemodify(src, ":p:h:h:h")
 end
 
 return M

@@ -182,13 +182,34 @@ local name_tf = mux.resolve_backend(cfg_tf)
 assert_eq(name_tf, "tmux", "tmux_first should pick tmux")
 pass("mux_priority resolves herdr_first and tmux_first accurately")
 
--- 6. config_snippet contains plugin_action and shell alternative
+-- 6. plugin_root & config_snippet accuracy (regression for :p:h:h:h)
 reset_state()
+assert_eq(config.plugin_root(), root, "plugin_root must resolve to repository root")
+assert_true(herdr_tui.resolve_router_bin() == root .. "/bin/herdr-nav", "resolve_router_bin must find bin/herdr-nav")
 local snippet = init.config_snippet()
-assert_true(snippet:find("herdr plugin link", 1, true) ~= nil, "snippet should include herdr plugin link")
+assert_true(snippet:find("herdr plugin link " .. root, 1, true) ~= nil, "snippet should include exact repo root")
 assert_true(snippet:find('type = "plugin_action"', 1, true) ~= nil, "snippet should include plugin_action")
-assert_true(snippet:find("bin/herdr-nav left", 1, true) ~= nil, "snippet should include shell alternative")
-pass(":HerdrNavigatorConfig snippet generation")
+assert_true(snippet:find(root .. "/bin/herdr-nav left", 1, true) ~= nil, "snippet should include exact shell alternative")
+pass("plugin_root() and :HerdrNavigatorConfig snippet accuracy")
+
+-- 6b. VeryLazy keymap override regression (LazyVim sets <C-w>h on User VeryLazy)
+reset_state()
+init.setup({ no_mappings = false })
+local grp_lazy = vim.api.nvim_create_augroup("TestSimulateLazyVim", { clear = true })
+vim.api.nvim_create_autocmd("User", {
+  group = grp_lazy,
+  pattern = "VeryLazy",
+  once = true,
+  callback = function()
+    vim.keymap.set("n", "<C-h>", "<C-w>h", { desc = "Go to Left Window" })
+  end,
+})
+vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
+vim.wait(50)
+local map_info = vim.fn.maparg("<C-h>", "n", false, true)
+assert_eq(map_info.desc, "Navigate left (vim/herdr)", "herdr_navigator must reclaim <C-h> after LazyVim VeryLazy keymaps")
+assert_eq(map_info.expr, 1, "reclaimed <C-h> must remain an expr mapping")
+pass("VeryLazy keymap override recovery (LazyVim compatibility)")
 
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
