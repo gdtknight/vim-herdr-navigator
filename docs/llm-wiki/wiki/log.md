@@ -88,3 +88,8 @@
 - `vim-herdr-navigator-architecture-adr.md` 보완: C99 `SIGPIPE` 무시(`signal(SIGPIPE, SIG_IGN)`), Linux/macOS `-std=c99` feature macro(`_POSIX_C_SOURCE 200809L`, `_DARWIN_C_SOURCE`), `expr = true` + `remap = false` + `<Cmd>` count 보존 및 `from_terminal = true` 매핑 규약 추가
 - `overview.md` 및 `vim-herdr-architecture-options.excalidraw.md`의 Classic Vim 구식 표기(`job_start CLI`)를 최신 3단 최소응답 계층(`ch_open('unix:...') ~0.5ms`)으로 동기화
 - 9차 최종 감사: 설계서·위키·다이어그램 전 영역 잔여 결함/드리프트 0건 수렴
+
+
+## [2026-12-11] update | Phase 1 MVP 구현 완료 및 격리 Herdr E2E 통과
+- 구현 완료: C99 Unix Socket 라우터(`native/herdr_nav.c`), POSIX `sh` 폴백(`bin/herdr-nav.sh`), Neovim 0.10+ Lua 플러그인(`lua/herdr_navigator/*`), Classic Vim 3단 백엔드(`plugin/`, `autoload/`), `README.md`, `doc/herdr-navigator.txt`
+- 검증 완료: `make test` 52/52 (Ubuntu+macOS CI) + `make test-e2e` 실제 `herdr 0.9.5` · `herdr plugin link` · `nvim` 2-split 왕복 · 줌 제어 8/8 전체 통과
