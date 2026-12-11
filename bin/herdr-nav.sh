@@ -91,9 +91,10 @@ fi
 PANE_ID="${HERDR_PANE_ID:-${HERDR_ACTIVE_PANE_ID:-}}"
 
 # Validate optional HERDR_NAV_PASSTHROUGH_RE without crashing awk
+# Pass regex via ENVIRON (not `awk -v`) so backslashes like `\.` are preserved verbatim.
 PASS_RE="${HERDR_NAV_PASSTHROUGH_RE:-}"
 if [ -n "$PASS_RE" ]; then
-  if ! printf '' | awk -v r="$PASS_RE" 'BEGIN { if ("" ~ r) {} }' 2>/dev/null; then
+  if ! HERDR_NAV_AWK_PASS_RE="$PASS_RE" awk 'BEGIN { r = tolower(ENVIRON["HERDR_NAV_AWK_PASS_RE"]); if ("" ~ r) {} }' </dev/null 2>/dev/null; then
     printf 'herdr-nav: ignoring invalid HERDR_NAV_PASSTHROUGH_RE regex\n' >&2
     PASS_RE=""
   fi
@@ -103,10 +104,10 @@ fi
 # Mode "process": prints "MATCH <pane_id>" or "NOMATCH <pane_id>"
 # Mode "zoom":    prints "ZOOMED" or "UNZOOMED"
 parse_json_awk() {
-  awk -v mode="$1" -v pass_re="$2" '
+  HERDR_NAV_AWK_PASS_RE="$2" awk -v mode="$1" '
   BEGIN {
     vim_re = "^g?(view|l?n?vim?x?)(diff)?$"
-    pass_re = tolower(pass_re)
+    pass_re = tolower(ENVIRON["HERDR_NAV_AWK_PASS_RE"])
     hex_digits = "0123456789abcdef"
     matched = 0
     resolved_pane = ""
@@ -317,9 +318,9 @@ if [ "$ZOOM_MODE" = "disable" ] || [ "$ZOOM_MODE" = "unzoom" ]; then
         exit 0
       fi
       if [ -n "$PANE_ID" ]; then
-        "$HERDR_BIN" pane zoom --pane "$PANE_ID" --off >/dev/null
+        "$HERDR_BIN" pane zoom --pane "$PANE_ID" --off >/dev/null 2>&1 || true
       else
-        "$HERDR_BIN" pane zoom --off >/dev/null
+        "$HERDR_BIN" pane zoom --off >/dev/null 2>&1 || true
       fi
     fi
   fi

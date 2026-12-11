@@ -36,6 +36,9 @@ if [ "$1" = "pane" ] && [ "$2" = "layout" ]; then
   exit 0
 fi
 if [ "$1" = "pane" ] && [ "$2" = "zoom" ]; then
+  if [ "${MOCK_ZOOM_FAIL:-0}" = "1" ]; then
+    exit 1
+  fi
   printf '{"id":"z","result":{"type":"pane_zoom","zoom":{"changed":true,"zoomed":false}}}\n'
   exit 0
 fi
@@ -192,4 +195,27 @@ HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
 grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "\\b/\\f/malformed \\u should not false-match vim"
 pass "\\u00XX argv0 matching and \\b/\\f/malformed \\u handling (C99 parity)"
 
-printf '[OK] All 11 POSIX sh fallback router tests passed.\n'
+# 12. Regex backslash escaping via ENVIRON (`\.` matches literal dot only) and zoom --off failure tolerance
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":10,"name":"fooxbar","argv0":"fooxbar"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" HERDR_NAV_PASSTHROUGH_RE='^foo\.bar$' \
+  "$SH_ROUTER" left
+grep -Fq "pane focus --direction left --pane w1:p1" "$LOG_FILE" || fail "escaped dot in regex must not match arbitrary char"
+
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":11,"name":"foo.bar","argv0":"foo.bar"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" HERDR_NAV_PASSTHROUGH_RE='^foo\.bar$' \
+  "$SH_ROUTER" left
+grep -Fq "pane send-keys w1:p1 ctrl+h" "$LOG_FILE" || fail "escaped dot in regex must match literal dot"
+
+reset_log
+MOCK_LOG="$LOG_FILE" MOCK_ZOOM_FAIL=1 \
+MOCK_LAYOUT_JSON='{"id":"l","result":{"type":"pane_layout","layout":{"zoomed":true}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" --focus-only --zoom unzoom right >/dev/null
+grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "zoom --off failure should still proceed to pane focus"
+pass "ENVIRON regex backslash preservation and zoom --off failure tolerance"
+
+printf '[OK] All 12 POSIX sh fallback router tests passed.\n'

@@ -48,7 +48,9 @@ jobs:
         run: make check-version
 
       - name: Build native router
-        run: make build
+        run: |
+          make build
+          ./bin/herdr-nav --version | grep -Fq '(c99)'
 
       - name: Lint shell scripts (strict shellcheck)
         run: REQUIRE_SHELLCHECK=1 make lint

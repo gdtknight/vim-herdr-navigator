@@ -396,8 +396,18 @@ static bool jp_parse_value(JsonParser *p) {
         bool want_pane_id = jp_path_is3(p, "result", "process_info", "pane_id");
         bool want_name = jp_path_is5(p, "result", "process_info", "foreground_processes", "*", "name");
         bool want_argv0 = jp_path_is5(p, "result", "process_info", "foreground_processes", "*", "argv0");
+        if (want_argv0) {
+            char argv0_val[PATH_MAX];
+            if (!jp_parse_string(p, argv0_val, sizeof(argv0_val))) {
+                return false;
+            }
+            if (p->out->matcher != NULL && matcher_test_candidate(p->out->matcher, argv0_val, true)) {
+                p->out->process_matched = true;
+            }
+            return true;
+        }
         char val[MAX_STR_TOKEN];
-        if (!jp_parse_string(p, (want_pane_id || want_name || want_argv0) ? val : NULL, sizeof(val))) {
+        if (!jp_parse_string(p, (want_pane_id || want_name) ? val : NULL, sizeof(val))) {
             return false;
         }
         if (want_pane_id && val[0] != '\0') {
@@ -405,10 +415,6 @@ static bool jp_parse_value(JsonParser *p) {
             p->out->has_resolved_pane_id = true;
         } else if (want_name && p->out->matcher != NULL) {
             if (matcher_test_candidate(p->out->matcher, val, false)) {
-                p->out->process_matched = true;
-            }
-        } else if (want_argv0 && p->out->matcher != NULL) {
-            if (matcher_test_candidate(p->out->matcher, val, true)) {
                 p->out->process_matched = true;
             }
         }
@@ -526,10 +532,11 @@ static bool sock_rpc(const char *sock_path, const char *req_json, char *resp_buf
 
 /* ---------- Fallback to sibling bin/herdr-nav.sh ---------- */
 
-static bool try_exec_candidate(const char *path, char **argv) {
+static bool try_exec_candidate(const char *path, char **argv, const char *orig_argv0) {
     if (access(path, X_OK) == 0) {
         argv[0] = (char *)path;
         execv(path, argv);
+        argv[0] = (char *)orig_argv0;
     }
     return false;
 }
@@ -537,6 +544,7 @@ static bool try_exec_candidate(const char *path, char **argv) {
 static void exec_sh_fallback(char **argv, const char *reason) {
     fprintf(stderr, "herdr-nav: %s; falling back to herdr-nav.sh\n", reason);
 
+    const char *orig_argv0 = argv[0];
     char exe_buf[PATH_MAX];
     char cand[PATH_MAX];
 
@@ -548,7 +556,7 @@ static void exec_sh_fallback(char **argv, const char *reason) {
             *slash = '\0';
             int n = snprintf(cand, sizeof(cand), "%s/herdr-nav.sh", exe_buf);
             if (n > 0 && (size_t)n < sizeof(cand)) {
-                try_exec_candidate(cand, argv);
+                try_exec_candidate(cand, argv, orig_argv0);
             }
         }
     }
@@ -561,7 +569,7 @@ static void exec_sh_fallback(char **argv, const char *reason) {
             *slash = '\0';
             int n = snprintf(cand, sizeof(cand), "%s/herdr-nav.sh", exe_buf);
             if (n > 0 && (size_t)n < sizeof(cand)) {
-                try_exec_candidate(cand, argv);
+                try_exec_candidate(cand, argv, orig_argv0);
             }
         }
     }
@@ -571,18 +579,18 @@ static void exec_sh_fallback(char **argv, const char *reason) {
     if (plugin_root != NULL && plugin_root[0] != '\0') {
         int n = snprintf(cand, sizeof(cand), "%s/bin/herdr-nav.sh", plugin_root);
         if (n > 0 && (size_t)n < sizeof(cand)) {
-            try_exec_candidate(cand, argv);
+            try_exec_candidate(cand, argv, orig_argv0);
         }
     }
 
-    if (argv[0] != NULL) {
-        const char *slash = strrchr(argv[0], '/');
+    if (orig_argv0 != NULL) {
+        const char *slash = strrchr(orig_argv0, '/');
         if (slash != NULL) {
-            size_t dir_len = (size_t)(slash - argv[0]);
+            size_t dir_len = (size_t)(slash - orig_argv0);
             if (dir_len + strlen("/herdr-nav.sh") + 1 < sizeof(cand)) {
-                memcpy(cand, argv[0], dir_len);
+                memcpy(cand, orig_argv0, dir_len);
                 snprintf(cand + dir_len, sizeof(cand) - dir_len, "/herdr-nav.sh");
-                try_exec_candidate(cand, argv);
+                try_exec_candidate(cand, argv, orig_argv0);
             }
         }
     }

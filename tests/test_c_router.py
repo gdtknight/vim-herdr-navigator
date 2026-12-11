@@ -488,7 +488,8 @@ def test_14_json_special_chars_escaped_roundtrip() -> None:
 
 def test_15_unicode_escape_and_overlong_strings() -> None:
     long_cmd = "a" * 2048
-    long_argv0 = "/" + ("dir/" * 200) + "notvim"
+    long_argv0_nonvim = "/" + ("dir/" * 200) + "notvim"
+    long_argv0_nvim = "/" + ("dir/" * 160) + "nvim"
 
     def h(req):
         if req["method"] == "pane.process_info":
@@ -496,7 +497,7 @@ def test_15_unicode_escape_and_overlong_strings() -> None:
             return (
                 '{"id":"1","result":{"type":"pane_process_info","process_info":{'
                 '"pane_id":"w1:p1","foreground_processes":['
-                f'{{"pid":1,"name":"sh","argv0":"{long_argv0}","cmdline":"{long_cmd}"}},'
+                f'{{"pid":1,"name":"sh","argv0":"{long_argv0_nonvim}","cmdline":"{long_cmd}"}},'
                 '{"pid":2,"name":"\\u006e\\u0076\\u0069\\u006d","argv0":"\\u006e\\u0076\\u0069\\u006d"}'
                 "]}}}\n"
             )
@@ -507,7 +508,18 @@ def test_15_unicode_escape_and_overlong_strings() -> None:
     proc, reqs = run_with_server(h, ["left"], {"HERDR_PANE_ID": "w1:p1"})
     assert proc.returncode == 0, proc.stderr
     assert [r["method"] for r in reqs] == ["pane.process_info", "pane.send_keys"], reqs
-    print("[PASS] C99: \\uXXXX escapes and >512B overlong tokens parsed safely")
+
+    def h_long_path(req):
+        if req["method"] == "pane.process_info":
+            return resp_process_info("w1:p1", [{"pid": 3, "name": "wrapper", "argv0": long_argv0_nvim}])
+        if req["method"] == "pane.send_keys":
+            return {"id": req["id"], "result": {"type": "ok"}}
+        raise AssertionError(f"Unexpected method: {req}")
+
+    proc2, reqs2 = run_with_server(h_long_path, ["right"], {"HERDR_PANE_ID": "w1:p1"})
+    assert proc2.returncode == 0, proc2.stderr
+    assert [r["method"] for r in reqs2] == ["pane.process_info", "pane.send_keys"], reqs2
+    print("[PASS] C99: \\uXXXX escapes and >512B overlong argv0/tokens parsed safely")
 
 
 def test_16_legacy_layout_error_falls_back_to_preserve() -> None:
