@@ -233,46 +233,42 @@ function! herdr_navigator#resolve_backend() abort
   return ''
 endfunction
 
-function! s:parse_focus_changed(text) abort
-  if empty(a:text)
-    return 0
+function! s:dict_get_dict(d, key) abort
+  if type(a:d) != v:t_dict
+    return {}
   endif
-  let l:line = split(a:text, "\n")[0]
+  let l:val = get(a:d, a:key, {})
+  return type(l:val) == v:t_dict ? l:val : {}
+endfunction
+
+function! s:decode_first_json_line(text) abort
+  if empty(a:text)
+    return {}
+  endif
+  let l:lines = split(a:text, "\n")
+  if empty(l:lines)
+    return {}
+  endif
   try
-    let l:decoded = json_decode(l:line)
-    if type(l:decoded) == v:t_dict
-      let l:res = get(l:decoded, 'result', {})
-      if type(l:res) == v:t_dict
-        let l:focus = get(l:res, 'focus', {})
-        if type(l:focus) == v:t_dict && get(l:focus, 'changed', v:false) is# v:true
-          return 1
-        endif
-      endif
-    endif
+    let l:decoded = json_decode(l:lines[0])
+    return type(l:decoded) == v:t_dict ? l:decoded : {}
   catch
+    return {}
   endtry
-  return 0
+endfunction
+
+function! s:parse_focus_changed(text) abort
+  let l:decoded = s:decode_first_json_line(a:text)
+  let l:res = s:dict_get_dict(l:decoded, 'result')
+  let l:focus = s:dict_get_dict(l:res, 'focus')
+  return get(l:focus, 'changed', v:false) is# v:true ? 1 : 0
 endfunction
 
 function! s:parse_layout_zoomed(text) abort
-  if empty(a:text)
-    return 0
-  endif
-  let l:line = split(a:text, "\n")[0]
-  try
-    let l:decoded = json_decode(l:line)
-    if type(l:decoded) == v:t_dict
-      let l:res = get(l:decoded, 'result', {})
-      if type(l:res) == v:t_dict
-        let l:layout = get(l:res, 'layout', {})
-        if type(l:layout) == v:t_dict && get(l:layout, 'zoomed', v:false) is# v:true
-          return 1
-        endif
-      endif
-    endif
-  catch
-  endtry
-  return 0
+  let l:decoded = s:decode_first_json_line(a:text)
+  let l:res = s:dict_get_dict(l:decoded, 'result')
+  let l:layout = s:dict_get_dict(l:res, 'layout')
+  return get(l:layout, 'zoomed', v:false) is# v:true ? 1 : 0
 endfunction
 
 function! s:has_rpc_error(resp) abort
@@ -489,14 +485,6 @@ function! s:run_router_or_cli(ctx) abort
     return
   endif
   call s:run_herdr_cli(a:ctx)
-endfunction
-
-function! s:dict_get_dict(d, key) abort
-  if type(a:d) != v:t_dict
-    return {}
-  endif
-  let l:val = get(a:d, a:key, {})
-  return type(l:val) == v:t_dict ? l:val : {}
 endfunction
 
 function! s:handle_focus_resp(ctx, resp) abort

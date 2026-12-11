@@ -588,6 +588,37 @@ call writefile([string(bufexists(s:scratch_buf)), string(bufnr('%') == s:scratch
             srv.stop()
 
 
+def test_09_vim_newline_only_cli_output_no_e684() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        unbuilt_rtp = Path(td) / "rtp"
+        unbuilt_rtp.mkdir()
+        (unbuilt_rtp / "plugin").symlink_to(ROOT / "plugin")
+        (unbuilt_rtp / "autoload").symlink_to(ROOT / "autoload")
+
+        mock_herdr = Path(td) / "herdr"
+        mock_herdr.write_text("#!/bin/sh\nprintf '\\n\\n'\n", encoding="utf-8")
+        mock_herdr.chmod(0o755)
+        marker = Path(td) / "in_flight.txt"
+        script = f"""
+let g:herdr_navigator_zoom_behavior = 'disable'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
+"""
+        proc = run_vim_script(
+            script,
+            {"HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(mock_herdr)},
+            rtp_root=unbuilt_rtp,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert marker.read_text(encoding="utf-8").strip() == "0", "newline-only CLI output must clear in_flight"
+        print("[PASS] vim-socket: newline-only CLI output avoids E684 and clears in_flight")
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -609,7 +640,8 @@ def main() -> None:
     test_06_vim_socket_immediate_close_recovers_cleanly()
     test_07_vim_wall_saves_hidden_and_other_tab_buffers()
     test_08_vim_null_result_and_bufhidden_wipe_safety()
-    print("[OK] All 8 Classic Vim socket integration tests passed.")
+    test_09_vim_newline_only_cli_output_no_e684()
+    print("[OK] All 9 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":
