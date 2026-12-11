@@ -29,6 +29,9 @@ if [ "$1" = "pane" ] && [ "$2" = "process-info" ]; then
   exit 0
 fi
 if [ "$1" = "pane" ] && [ "$2" = "layout" ]; then
+  if [ "${MOCK_LAYOUT_FAIL:-0}" = "1" ]; then
+    exit 1
+  fi
   printf '%s\n' "${MOCK_LAYOUT_JSON:-}"
   exit 0
 fi
@@ -141,4 +144,36 @@ HERDR_BIN_PATH="$MOCK_HERDR" \
 grep -Fq "pane send-keys w7:p9 ctrl+j" "$LOG_FILE" || fail "failed to recover pane_id from JSON"
 pass "null pane_id recovered from process-info response"
 
-printf '[OK] All 8 POSIX sh fallback router tests passed.\n'
+# 9. top-level layout.zoomed parity + pane layout error safely falls back to preserve
+reset_log
+out=$(
+  MOCK_LOG="$LOG_FILE" \
+  MOCK_LAYOUT_JSON='{"layout":{"zoomed":true}}' \
+  HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --zoom disable left
+)
+if grep -Fq "pane focus" "$LOG_FILE"; then
+  fail "top-level layout.zoomed=true should block focus in disable mode"
+fi
+case "$out" in
+  *'"changed":false'*'"reason":"zoomed"'*) ;;
+  *) fail "unexpected top-level layout.zoomed output: $out" ;;
+esac
+reset_log
+MOCK_LOG="$LOG_FILE" MOCK_LAYOUT_FAIL=1 \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" --focus-only --zoom disable right >/dev/null
+grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "failed pane layout should fall back to preserve"
+pass "top-level layout.zoomed parity and legacy layout failure fallback"
+
+# 10. \uXXXX escape and long cmdline do not crash awk or false-positive
+reset_log
+long_pad=$(awk 'BEGIN { for (i = 0; i < 1200; i++) printf "x" }')
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON="{\"id\":\"1\",\"result\":{\"type\":\"pane_process_info\",\"process_info\":{\"pane_id\":\"w1:p1\",\"foreground_processes\":[{\"pid\":7,\"name\":\"cat\",\"argv0\":\"/bin/cat\",\"cmdline\":\"\\u006e\\u0076\\u0069\\u006d ${long_pad}\"}]}}}" \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" left
+grep -Fq "pane focus --direction left --pane w1:p1" "$LOG_FILE" || fail "long cmdline with unicode escape caused false positive"
+pass "\\uXXXX escape and >1KB cmdline parsed without false positive"
+
+printf '[OK] All 10 POSIX sh fallback router tests passed.\n'

@@ -220,7 +220,7 @@ parse_json_awk() {
     }
     if (substr(buf, pos, 4) == "true") {
       pos += 4
-      if (mode == "zoom" && depth == 3 && path[1] == "result" && path[2] == "layout" && path[3] == "zoomed") {
+      if (mode == "zoom" && ((depth == 3 && path[1] == "result" && path[2] == "layout" && path[3] == "zoomed") || (depth == 2 && path[1] == "layout" && path[2] == "zoomed"))) {
         zoomed = 1
       }
       return
