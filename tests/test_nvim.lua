@@ -46,6 +46,8 @@ local function reset_state()
   config.reset_for_test()
   herdr_tui.reset_for_test()
   vim.g.herdr_navigator_no_mappings = nil
+  vim.g.herdr_navigator_keymaps = nil
+  vim.g.herdr_navigator_at_edge = nil
   vim.g.herdr_navigator_save_on_switch = nil
   vim.g.herdr_navigator_zoom_behavior = nil
   vim.g.herdr_navigator_mux_priority = nil
@@ -280,6 +282,46 @@ assert_eq(frac_cfg.socket_timeout_ms, 100, "sub-1ms socket_timeout_ms must fall 
 assert_true(cfg_warns == 2, "identical validation warnings must be debounced once per key")
 vim.notify = orig_cfg_notify
 pass("config validation guards NaN/Inf/sub-1ms/booleans and debounces warnings")
+
+-- 6f. Custom keymaps registration, per-direction disable, and config_snippet sync
+reset_state()
+pcall(vim.keymap.del, "n", "<A-h>")
+pcall(vim.keymap.del, "n", "<A-l>")
+pcall(vim.keymap.del, "n", "<C-l>")
+init.setup({
+  no_mappings = false,
+  at_edge = "wrap",
+  keymaps = { left = "<A-h>", down = "<A-j>", up = "<A-k>", right = false },
+})
+local ah_map = vim.fn.maparg("<A-h>", "n", false, true)
+assert_eq(ah_map.expr, 1, "custom <A-h> must be registered as expr mapping")
+assert_eq(vim.fn.maparg("<C-l>", "n"), "", "disabled right keymap must not bind <C-l>")
+local custom_snip = init.config_snippet()
+assert_true(custom_snip:find('key = "alt+h"', 1, true) ~= nil, "snippet must reflect alt+h")
+assert_true(custom_snip:find('type = "shell"', 1, true) ~= nil, "custom keymaps must emit type=shell")
+assert_true(custom_snip:find("--key alt+h --at-edge wrap left", 1, true) ~= nil, "snippet must pass --key and --at-edge")
+assert_true(custom_snip:find(" right", 1, true) == nil, "disabled right direction must be omitted from snippet")
+pcall(vim.keymap.del, "n", "<A-h>")
+pcall(vim.keymap.del, "n", "<A-j>")
+pcall(vim.keymap.del, "n", "<A-k>")
+pass("custom keymaps registration and :HerdrNavigatorConfig auto-sync")
+
+-- 6g. Internal split wrap when at_edge='wrap' outside multiplexer
+reset_state()
+init.setup({ no_mappings = true, at_edge = "wrap" })
+vim.cmd("vsplit")
+vim.cmd("vsplit")
+vim.cmd("999wincmd h")
+local leftmost_win = vim.api.nvim_get_current_win()
+vim.cmd("999wincmd l")
+local rightmost_win = vim.api.nvim_get_current_win()
+vim.api.nvim_set_current_win(leftmost_win)
+navigator.navigate("left")
+assert_true(
+  vim.wait(500, function() return vim.api.nvim_get_current_win() == rightmost_win end, 10),
+  "at_edge='wrap' at leftmost split should wrap to rightmost split"
+)
+pass("internal split wrap with at_edge='wrap'")
 
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
@@ -587,6 +629,55 @@ else
   assert_true(ok_hc, "health.check must not crash on result:null: " .. tostring(hc_err))
   assert_true(#health_events > 0, "health.check should emit diagnostics")
   pass("health.check handles result:null (vim.NIL) without crash")
+
+  -- 7j. vim.uv socket at_edge='wrap' focuses opposite overlapping pane via pane.focus
+  reset_state()
+  local tmp_w = vim.fn.tempname() .. ".txt"
+  vim.fn.writefile({ "before" }, tmp_w)
+  vim.cmd("edit " .. vim.fn.fnameescape(tmp_w))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "wrapped-save" })
+  local sp_w, reqs_w, _, stop_w = start_mock_server(function(req)
+    if req.method == "pane.focus_direction" then
+      return {
+        id = req.id,
+        result = {
+          type = "pane_focus_direction",
+          focus = {
+            changed = false,
+            reason = "no_neighbor",
+            source_pane_id = "w1:p1",
+            layout = {
+              zoomed = false,
+              focused_pane_id = "w1:p1",
+              panes = {
+                { pane_id = "w1:p1", focused = true, rect = { x = 0, y = 0, width = 40, height = 20 } },
+                { pane_id = "w1:p2", focused = false, rect = { x = 40, y = 0, width = 40, height = 20 } },
+                { pane_id = "w1:p3", focused = false, rect = { x = 80, y = 0, width = 40, height = 20 } },
+              },
+            },
+          },
+        },
+      }
+    elseif req.method == "pane.focus" then
+      return { id = req.id, result = { type = "ok" } }
+    end
+    return { id = req.id, result = { type = "ok" } }
+  end)
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp_w
+  init.setup({ no_mappings = true, at_edge = "wrap", save_on_switch = "update" })
+  navigator.navigate("left")
+  assert_true(
+    vim.wait(1000, function() return #reqs_w == 2 and not herdr_tui.is_in_flight() and not vim.bo.modified end, 10),
+    "at_edge='wrap' should call pane.focus and save modified buffer"
+  )
+  assert_eq(reqs_w[1].method, "pane.focus_direction")
+  assert_eq(reqs_w[2].method, "pane.focus")
+  assert_eq(reqs_w[2].params.pane_id, "w1:p3")
+  assert_eq(vim.fn.readfile(tmp_w)[1], "wrapped-save", "wrapped switch should trigger save_on_switch")
+  vim.fn.delete(tmp_w)
+  stop_w()
+  pass("vim.uv socket at_edge='wrap' calls pane.focus and saves buffer")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))

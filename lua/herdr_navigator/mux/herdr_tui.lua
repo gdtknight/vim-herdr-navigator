@@ -4,6 +4,13 @@ local M = {}
 
 local MAX_RESP_BYTES = 65536
 local CLI_TIMEOUT_MS = 3000
+local MAX_WRAP_STEPS = 32
+local OPPOSITE_DIR = {
+  left = "right",
+  right = "left",
+  up = "down",
+  down = "up",
+}
 local state = {
   in_flight = false,
   last_error = nil,
@@ -181,19 +188,94 @@ local function has_rpc_error(resp)
   return type(resp) == "table" and resp.error ~= nil and resp.error ~= vim.NIL
 end
 
-local function parse_focus_changed(stdout)
+local function parse_focus_result(stdout)
   if not stdout or stdout == "" then
-    return false
+    return false, nil, nil
   end
   local line = stdout:match("^([^\n]+)") or stdout
   local ok_dec, decoded = pcall(vim.json.decode, line)
   if ok_dec and type(decoded) == "table" and type(decoded.result) == "table" then
     local focus = decoded.result.focus
-    if type(focus) == "table" and focus.changed == true then
-      return true
+    if type(focus) == "table" then
+      return focus.changed == true, focus.reason, focus.focused_pane_id
     end
   end
-  return false
+  return false, nil, nil
+end
+
+local function is_better_wrap_pane(cand, best, dir)
+  if not best then
+    return true
+  end
+  local cr, br = cand.rect, best.rect
+  if dir == "left" then
+    local ce, be = cr.x + cr.width, br.x + br.width
+    return ce > be or (ce == be and cr.x > br.x)
+  elseif dir == "right" then
+    return cr.x < br.x
+  elseif dir == "up" then
+    local ce, be = cr.y + cr.height, br.y + br.height
+    return ce > be or (ce == be and cr.y > br.y)
+  end
+  return cr.y < br.y
+end
+
+local function has_valid_rect(p)
+  return type(p) == "table"
+    and type(p.pane_id) == "string"
+    and p.pane_id ~= ""
+    and type(p.rect) == "table"
+    and type(p.rect.x) == "number"
+    and type(p.rect.y) == "number"
+    and type(p.rect.width) == "number"
+    and type(p.rect.height) == "number"
+end
+
+local function find_wrap_target(focus, dir, fallback_pane_id)
+  if type(focus) ~= "table" or type(focus.layout) ~= "table" or type(focus.layout.panes) ~= "table" then
+    return nil
+  end
+  local panes = focus.layout.panes
+  if #panes < 2 then
+    return nil
+  end
+  local src_id = (type(focus.source_pane_id) == "string" and focus.source_pane_id ~= "")
+      and focus.source_pane_id
+    or fallback_pane_id
+  local src = nil
+  for _, p in ipairs(panes) do
+    if has_valid_rect(p) then
+      if src_id and p.pane_id == src_id then
+        src = p
+        break
+      end
+      if not src and p.focused == true then
+        src = p
+      end
+    end
+  end
+  if not src then
+    return nil
+  end
+
+  local horiz = (dir == "left" or dir == "right")
+  local best_overlap = nil
+  local best_any = nil
+  for _, p in ipairs(panes) do
+    if has_valid_rect(p) and p.pane_id ~= src.pane_id then
+      local overlaps = horiz
+          and (p.rect.y < src.rect.y + src.rect.height and src.rect.y < p.rect.y + p.rect.height)
+        or (not horiz and (p.rect.x < src.rect.x + src.rect.width and src.rect.x < p.rect.x + p.rect.width))
+      if overlaps and is_better_wrap_pane(p, best_overlap, dir) then
+        best_overlap = p
+      end
+      if is_better_wrap_pane(p, best_any, dir) then
+        best_any = p
+      end
+    end
+  end
+  local chosen = best_overlap or best_any
+  return chosen and chosen.pane_id or nil
 end
 
 local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
@@ -202,6 +284,37 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
     record_error(cfg, "no_herdr_bin", "no usable herdr binary found (HERDR_BIN_PATH stale and herdr not on PATH)")
     complete({ ok = false, changed = false, reason = "no_herdr_bin" })
     return
+  end
+
+  local function wrap_cli_opposite(cur_pane, steps, moved_any)
+    if steps >= MAX_WRAP_STEPS then
+      complete({ ok = true, changed = moved_any, reason = moved_any and nil or "no_neighbor" })
+      return
+    end
+    local opp = OPPOSITE_DIR[dir]
+    local ok_w = pcall(
+      vim.system,
+      { herdr_bin, "pane", "focus", "--direction", opp, "--pane", cur_pane },
+      { text = true, timeout = CLI_TIMEOUT_MS },
+      function(wres)
+        if wres.code ~= 0 then
+          complete({ ok = true, changed = moved_any, reason = moved_any and nil or "no_neighbor" })
+          return
+        end
+        local w_changed, _, next_pane = parse_focus_result(wres.stdout)
+        if not w_changed then
+          complete({ ok = true, changed = moved_any, reason = moved_any and nil or "no_neighbor" })
+          return
+        end
+        local next_id = (type(next_pane) == "string" and next_pane ~= "") and next_pane or cur_pane
+        vim.schedule(function()
+          wrap_cli_opposite(next_id, steps + 1, true)
+        end)
+      end
+    )
+    if not ok_w then
+      complete({ ok = true, changed = moved_any, reason = moved_any and nil or "no_neighbor" })
+    end
   end
 
   local function do_focus()
@@ -216,8 +329,14 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
           complete({ ok = false, changed = false, reason = "cli_error" })
           return
         end
-        local changed = parse_focus_changed(res.stdout)
-        complete({ ok = true, changed = changed })
+        local changed, reason = parse_focus_result(res.stdout)
+        if not changed and reason == "no_neighbor" and cfg.at_edge == "wrap" then
+          vim.schedule(function()
+            wrap_cli_opposite(pane_id, 0, false)
+          end)
+          return
+        end
+        complete({ ok = true, changed = changed, reason = reason })
       end
     )
     if not ok_sys then
@@ -284,12 +403,12 @@ local function run_router_or_cli_fallback(dir, pane_id, cfg, complete)
   if router_bin then
     local ok_sys = pcall(
       vim.system,
-      { router_bin, "--focus-only", "--zoom", cfg.zoom_behavior, dir },
+      { router_bin, "--focus-only", "--zoom", cfg.zoom_behavior, "--at-edge", cfg.at_edge or "stop", dir },
       { text = true, timeout = CLI_TIMEOUT_MS },
       function(res)
         if res.code == 0 then
-          local changed = parse_focus_changed(res.stdout)
-          complete({ ok = true, changed = changed })
+          local changed, reason = parse_focus_result(res.stdout)
+          complete({ ok = true, changed = changed, reason = reason })
           return
         end
         vim.schedule(function()
@@ -356,6 +475,24 @@ function M.navigate(dir, cfg, on_done)
       local focus = type(resp.result) == "table" and resp.result.focus or nil
       local changed = type(focus) == "table" and focus.changed == true
       local reason = type(focus) == "table" and focus.reason or nil
+      if not changed and reason == "no_neighbor" and cfg.at_edge == "wrap" then
+        local target = find_wrap_target(focus, dir, pane_id)
+        if target then
+          local wrap_req = {
+            id = "focus_wrap",
+            method = "pane.focus",
+            params = { pane_id = target },
+          }
+          M.socket_rpc(sock_path, wrap_req, cfg.socket_timeout_ms, function(wresp, werr)
+            if not werr and not has_rpc_error(wresp) then
+              complete({ ok = true, changed = true, wrapped = true })
+            else
+              complete({ ok = true, changed = false, reason = "no_neighbor" })
+            end
+          end)
+          return
+        end
+      end
       complete({ ok = true, changed = changed, reason = reason })
     end)
   end

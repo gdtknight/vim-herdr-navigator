@@ -3,6 +3,47 @@ local navigator = require("herdr_navigator.navigator")
 
 local M = {}
 
+local DEFAULT_HERDR_KEYS = {
+  left = "ctrl+h",
+  down = "ctrl+j",
+  up = "ctrl+k",
+  right = "ctrl+l",
+}
+
+local MOD_MAP = {
+  c = "ctrl",
+  a = "alt",
+  m = "alt",
+  s = "shift",
+}
+
+local function vim_key_to_herdr_key(lhs)
+  if type(lhs) ~= "string" or lhs == "" then
+    return nil
+  end
+  local inner = lhs:match("^<(.+)>$")
+  if not inner then
+    return #lhs == 1 and lhs:lower() or nil
+  end
+  local parts = {}
+  for token in inner:gmatch("[^%-]+") do
+    parts[#parts + 1] = token
+  end
+  if #parts < 2 then
+    return inner:lower()
+  end
+  local out = {}
+  for i = 1, #parts - 1 do
+    local m = MOD_MAP[parts[i]:lower()]
+    if not m then
+      return nil
+    end
+    out[#out + 1] = m
+  end
+  out[#out + 1] = parts[#parts]:lower()
+  return table.concat(out, "+")
+end
+
 function M.setup(opts)
   local cfg = config.apply(opts)
   navigator.register_mappings(cfg, false)
@@ -69,35 +110,64 @@ end
 
 function M.config_snippet()
   local root = config.plugin_root()
-  return table.concat({
+  local cfg = config.get()
+  local keymaps = cfg.keymaps or config.DEFAULTS.keymaps
+  local dirs = { "left", "down", "up", "right" }
+  local has_custom_keys = false
+  local resolved_keys = {}
+  for _, dir in ipairs(dirs) do
+    local lhs = keymaps[dir]
+    if lhs ~= false then
+      local hk = vim_key_to_herdr_key(lhs) or DEFAULT_HERDR_KEYS[dir]
+      resolved_keys[dir] = hk
+      if hk ~= DEFAULT_HERDR_KEYS[dir] then
+        has_custom_keys = true
+      end
+    end
+  end
+
+  local at_edge_flag = cfg.at_edge == "wrap" and " --at-edge wrap" or ""
+  if has_custom_keys then
+    local lines = {
+      "# Custom keymaps detected: use type = \"shell\" with --key in ~/.config/herdr/config.toml",
+      "",
+    }
+    for _, dir in ipairs(dirs) do
+      local hk = resolved_keys[dir]
+      if hk then
+        lines[#lines + 1] = "[[keys.command]]"
+        lines[#lines + 1] = string.format('key = "%s"', hk)
+        lines[#lines + 1] = 'type = "shell"'
+        lines[#lines + 1] = string.format('command = "%s/bin/herdr-nav --key %s%s %s"', root, hk, at_edge_flag, dir)
+        lines[#lines + 1] = ""
+      end
+    end
+    return table.concat(lines, "\n")
+  end
+
+  local lines = {
     "# Option 1 (Recommended): herdr plugin link + plugin_action",
     "# Run once:",
     "#   herdr plugin link " .. root,
     "# Then add to ~/.config/herdr/config.toml:",
-    "",
-    '[[keys.command]]',
-    'key = "ctrl+h"',
-    'type = "plugin_action"',
-    'command = "vim-herdr-navigator.left"',
-    "",
-    '[[keys.command]]',
-    'key = "ctrl+j"',
-    'type = "plugin_action"',
-    'command = "vim-herdr-navigator.down"',
-    "",
-    '[[keys.command]]',
-    'key = "ctrl+k"',
-    'type = "plugin_action"',
-    'command = "vim-herdr-navigator.up"',
-    "",
-    '[[keys.command]]',
-    'key = "ctrl+l"',
-    'type = "plugin_action"',
-    'command = "vim-herdr-navigator.right"',
-    "",
-    "# Option 2 (Alternative): direct shell binding without `herdr plugin link`",
-    string.format('# command = "%s/bin/herdr-nav left" (with type = "shell")', root),
-  }, "\n")
+  }
+  if cfg.at_edge == "wrap" then
+    lines[#lines + 1] = "# (For wrap in non-Vim panes, export HERDR_NAV_AT_EDGE=wrap)"
+  end
+  lines[#lines + 1] = ""
+  for _, dir in ipairs(dirs) do
+    local hk = resolved_keys[dir]
+    if hk then
+      lines[#lines + 1] = "[[keys.command]]"
+      lines[#lines + 1] = string.format('key = "%s"', hk)
+      lines[#lines + 1] = 'type = "plugin_action"'
+      lines[#lines + 1] = string.format('command = "vim-herdr-navigator.%s"', dir)
+      lines[#lines + 1] = ""
+    end
+  end
+  lines[#lines + 1] = "# Option 2 (Alternative): direct shell binding without `herdr plugin link`"
+  lines[#lines + 1] = string.format('# command = "%s/bin/herdr-nav%s left" (with type = "shell")', root, at_edge_flag)
+  return table.concat(lines, "\n")
 end
 
 function M.print_config()
