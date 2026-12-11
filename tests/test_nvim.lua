@@ -401,6 +401,40 @@ else
   assert_eq(notify_count, 1, "notify_once should emit warning only once per error key")
   assert_true(herdr_tui.get_last_error() ~= nil, "last_error should be recorded for :checkhealth")
   pass("fallback error debounce (notify_once) + last_error recording without E5560")
+
+  -- 7f. Tier 2 bin/herdr-nav --focus-only fallback integration (covers both C99 and sh-mode)
+  reset_state()
+  local t2_dir = vim.fn.tempname()
+  vim.fn.mkdir(t2_dir, "p")
+  local t2_doc = t2_dir .. "/tier2.txt"
+  local t2_log = t2_dir .. "/herdr.log"
+  local t2_bin = t2_dir .. "/herdr"
+  vim.fn.writefile({ "before" }, t2_doc)
+  vim.fn.writefile({
+    "#!/bin/sh",
+    string.format('printf "%%s\\n" "$*" >> "%s"', t2_log),
+    'printf \'{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true}}}\\n\'',
+  }, t2_bin)
+  vim.fn.setfperm(t2_bin, "rwxr-xr-x")
+
+  vim.cmd("edit " .. vim.fn.fnameescape(t2_doc))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "saved-via-tier2" })
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = t2_dir .. "/missing.sock"
+  vim.env.HERDR_BIN_PATH = t2_bin
+  init.setup({ no_mappings = true, zoom_behavior = "preserve", save_on_switch = "update" })
+  navigator.navigate("right")
+  assert_true(
+    vim.wait(2000, function()
+      return not herdr_tui.is_in_flight() and not vim.bo.modified
+    end, 10),
+    "Tier 2 bin/herdr-nav fallback should complete and save modified buffer"
+  )
+  local t2_calls = vim.fn.readfile(t2_log)
+  assert_true(#t2_calls >= 1 and t2_calls[1]:find("pane focus", 1, true) ~= nil, "mock herdr should receive focus")
+  assert_eq(vim.fn.readfile(t2_doc)[1], "saved-via-tier2", "Tier 2 changed=true should save file")
+  vim.fn.delete(t2_dir, "rf")
+  pass("Tier 2 bin/herdr-nav --focus-only fallback + save_on_switch")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
