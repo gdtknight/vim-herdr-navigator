@@ -176,13 +176,20 @@ HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
 grep -Fq "pane focus --direction left --pane w1:p1" "$LOG_FILE" || fail "long cmdline with unicode escape caused false positive"
 pass "\\uXXXX escape and >1KB cmdline parsed without false positive"
 
-# 11. \u00XX ASCII escape in name/argv0 decodes and matches nvim (parity with C99)
+# 11. \u00XX ASCII escape in argv0 alone matches nvim, and \b/\f/malformed \u are handled safely (C99 parity)
 reset_log
 MOCK_LOG="$LOG_FILE" \
-MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":8,"name":"\u006e\u0076\u0069\u006d","argv0":"/usr/bin/\u006e\u0076\u0069\u006d"}]}}}' \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":8,"name":"wrapper","argv0":"/usr/bin/-\u004e\u0056\u0049\u004d"}]}}}' \
 HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
   "$SH_ROUTER" left
-grep -Fq "pane send-keys w1:p1 ctrl+h" "$LOG_FILE" || fail "unicode-escaped nvim in name/argv0 should forward send-keys"
-pass "\\u00XX ASCII escape in name/argv0 matches nvim (C99 parity)"
+grep -Fq "pane send-keys w1:p1 ctrl+h" "$LOG_FILE" || fail "unicode-escaped nvim in argv0 should forward send-keys"
+
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":9,"name":"vi\bm","argv0":"vi\fm","cmdline":"broken \\u12 escape"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" right
+grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "\\b/\\f/malformed \\u should not false-match vim"
+pass "\\u00XX argv0 matching and \\b/\\f/malformed \\u handling (C99 parity)"
 
 printf '[OK] All 11 POSIX sh fallback router tests passed.\n'

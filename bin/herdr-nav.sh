@@ -124,6 +124,7 @@ parse_json_awk() {
     }
   }
   function hex_val(c,    idx) {
+    if (length(c) != 1) return -1
     idx = index(hex_digits, tolower(c))
     return idx > 0 ? idx - 1 : -1
   }
@@ -145,6 +146,8 @@ parse_json_awk() {
         esc = substr(buf, pos, 1)
         pos++
         if (esc == "\"" || esc == "\\" || esc == "/") out = out esc
+        else if (esc == "b") out = out "\b"
+        else if (esc == "f") out = out "\f"
         else if (esc == "n") out = out "\n"
         else if (esc == "r") out = out "\r"
         else if (esc == "t") out = out "\t"

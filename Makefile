@@ -31,7 +31,7 @@ build-sh:
 
 lint:
 	@sh -n "$(FALLBACK_SH)"
-	@for f in tests/*.sh; do [ -f "$$f" ] && sh -n "$$f"; done
+	@for f in tests/*.sh; do [ -f "$$f" ] || continue; sh -n "$$f"; done
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck "$(FALLBACK_SH)" tests/*.sh; \
 	elif [ "$(REQUIRE_SHELLCHECK)" = "1" ]; then \
