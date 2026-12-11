@@ -563,6 +563,57 @@ def test_17_null_error_field_treated_as_success() -> None:
     print("[PASS] C99: explicit error:null field is treated as success")
 
 
+def test_18_at_edge_wrap_focuses_opposite_pane() -> None:
+    layout = {
+        "zoomed": False,
+        "focused_pane_id": "w1:p1",
+        "panes": [
+            {"pane_id": "w1:p1", "focused": True, "rect": {"x": 0, "y": 0, "width": 40, "height": 20}},
+            {"pane_id": "w1:p2", "focused": False, "rect": {"x": 40, "y": 0, "width": 40, "height": 20}},
+            {"pane_id": "w1:p3", "focused": False, "rect": {"x": 80, "y": 0, "width": 40, "height": 20}},
+            {"pane_id": "w1:p4", "focused": False, "rect": {"x": 0, "y": 20, "width": 120, "height": 20}},
+        ],
+    }
+
+    def h(req):
+        if req["method"] == "pane.focus_direction":
+            return {
+                "id": req["id"],
+                "result": {
+                    "type": "pane_focus_direction",
+                    "focus": {
+                        "changed": False,
+                        "reason": "no_neighbor",
+                        "source_pane_id": "w1:p1",
+                        "layout": layout,
+                    },
+                },
+            }
+        if req["method"] == "pane.focus":
+            return {"id": req["id"], "result": {"type": "ok"}}
+        raise AssertionError(f"Unexpected method: {req}")
+
+    # wrap picks vertically overlapping rightmost pane (w1:p3), not bottom full-width w1:p4
+    proc, reqs = run_with_server(
+        h,
+        ["--focus-only", "--at-edge", "wrap", "left"],
+        {"HERDR_PANE_ID": "w1:p1"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert [r["method"] for r in reqs] == ["pane.focus_direction", "pane.focus"], reqs
+    assert reqs[1]["params"] == {"pane_id": "w1:p3"}, reqs[1]
+    out = json.loads(proc.stdout.strip())
+    assert out["result"]["focus"]["changed"] is True
+    assert out["result"]["focus"]["focused_pane_id"] == "w1:p3"
+    assert out["result"]["focus"]["wrapped"] is True
+
+    # stop (default) does not call pane.focus
+    proc_stop, reqs_stop = run_with_server(h, ["--focus-only", "left"], {"HERDR_PANE_ID": "w1:p1"})
+    assert proc_stop.returncode == 0, proc_stop.stderr
+    assert [r["method"] for r in reqs_stop] == ["pane.focus_direction"], reqs_stop
+    print("[PASS] C99: --at-edge wrap focuses opposite overlapping pane via pane.focus")
+
+
 def main() -> None:
     ver = subprocess.run([str(BIN), "--version"], capture_output=True, text=True, check=True).stdout
     if "(c99)" not in ver:
@@ -587,9 +638,10 @@ def main() -> None:
         test_15_unicode_escape_and_overlong_strings,
         test_16_legacy_layout_error_falls_back_to_preserve,
         test_17_null_error_field_treated_as_success,
+        test_18_at_edge_wrap_focuses_opposite_pane,
     ):
         fn()
-    print("[OK] All 17 C99 router Mock Socket tests passed.")
+    print("[OK] All 18 C99 router Mock Socket tests passed.")
 
 
 if __name__ == "__main__":
