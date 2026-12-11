@@ -1,5 +1,7 @@
+VERSION := $(strip $(shell cat VERSION 2>/dev/null || echo 0.1.0))
 CC ?= cc
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Werror
+CPPFLAGS += -DHERDR_NAV_VERSION=\"$(VERSION)\"
 TARGET := bin/herdr-nav
 SRC_C := native/herdr_nav.c
 FALLBACK_SH := bin/herdr-nav.sh
@@ -10,7 +12,7 @@ all: build
 
 build:
 	@mkdir -p bin
-	@if command -v "$(CC)" >/dev/null 2>&1 && "$(CC)" $(CFLAGS) "$(SRC_C)" -o "$(TARGET)"; then \
+	@if command -v "$(CC)" >/dev/null 2>&1 && "$(CC)" $(CPPFLAGS) $(CFLAGS) "$(SRC_C)" -o "$(TARGET)"; then \
 		chmod +x "$(TARGET)"; \
 		echo "[build] Compiled native C99 router -> $(TARGET)"; \
 	else \

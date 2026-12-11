@@ -118,7 +118,7 @@ vim-herdr-navigator/
 - **문서 동기화**:
   - 옵션·키바인딩·CLI 인자·설치 방법 변경 시 `README.md`, `doc/herdr-navigator.txt`, `:HerdrNavigatorConfig`(`init.lua` / `autoload/herdr_navigator.vim`)를 함께 갱신.
   - 아키텍처 결정이나 프로토콜 실측 근거 변경 시 `docs/llm-wiki/wiki/` 해당 페이지와 `index.md`, `log.md` 동기화.
-  - 릴리스 버전 갱신 시 `herdr-plugin.toml`, `native/herdr_nav.c`(`HERDR_NAV_VERSION`), `bin/herdr-nav.sh`(`HERDR_NAV_VERSION`) 확인.
+  - 릴리스 버전 갱신 시 `VERSION`(SSOT), `herdr-plugin.toml`, `native/herdr_nav.c`(`HERDR_NAV_VERSION`), `bin/herdr-nav.sh`(`HERDR_NAV_VERSION`) 4곳을 동기화 (`tests/test_scaffold.sh`에서 자동 검증).
 - **GitHub Flow**:
   - `main` 직접 커밋·푸시 금지. 이슈 기반 작업 브랜치(`feat/<N>-<desc>`, `fix/<N>-<desc>`, `docs/<N>-<desc>`, `refactor/<N>-<desc>`) 분기 후 PR 머지.
   - 커밋 제목 형식: `[#<N>] <type>(<scope>): <description>` (예: `[#11] fix(neovim): Fix VeryLazy override and root`).
