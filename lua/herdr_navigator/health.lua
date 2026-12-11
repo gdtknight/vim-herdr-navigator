@@ -64,7 +64,7 @@ function M.check()
       ping_done = true
       if err then
         ping_msg = err
-      elseif resp and resp.result and resp.result.type == "pong" then
+      elseif type(resp) == "table" and type(resp.result) == "table" and resp.result.type == "pong" then
         ping_ok = true
         ping_msg = string.format(
           "herdr %s (protocol %s)",

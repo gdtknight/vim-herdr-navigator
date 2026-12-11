@@ -87,8 +87,8 @@ local function read_globals()
   return g
 end
 
-local function is_finite_positive_number(v)
-  return type(v) == "number" and v == v and v > 0 and v < math.huge
+local function is_valid_timeout_ms(v)
+  return type(v) == "number" and v == v and v >= 1 and v < math.huge
 end
 
 local function validate(cfg)
@@ -111,7 +111,7 @@ local function validate(cfg)
     warn_once("mux_priority", "invalid mux_priority; defaulting to 'herdr_first'")
     cfg.mux_priority = "herdr_first"
   end
-  if not is_finite_positive_number(cfg.socket_timeout_ms) then
+  if not is_valid_timeout_ms(cfg.socket_timeout_ms) then
     warn_once("socket_timeout_ms", "invalid socket_timeout_ms; defaulting to " .. tostring(M.DEFAULTS.socket_timeout_ms))
     cfg.socket_timeout_ms = M.DEFAULTS.socket_timeout_ms
   else

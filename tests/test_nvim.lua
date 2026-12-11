@@ -275,9 +275,11 @@ assert_eq(bad_cfg.tmux_fallback, true, "non-boolean tmux_fallback must fall back
 assert_eq(bad_cfg.socket_timeout_ms, 100, "NaN socket_timeout_ms must fall back to default")
 local inf_cfg = config.apply({ no_mappings = true, socket_timeout_ms = math.huge })
 assert_eq(inf_cfg.socket_timeout_ms, 100, "math.huge socket_timeout_ms must fall back to default")
+local frac_cfg = config.apply({ no_mappings = true, socket_timeout_ms = 0.5 })
+assert_eq(frac_cfg.socket_timeout_ms, 100, "sub-1ms socket_timeout_ms must fall back to default")
 assert_true(cfg_warns == 2, "identical validation warnings must be debounced once per key")
 vim.notify = orig_cfg_notify
-pass("config validation guards NaN/Inf/booleans and debounces warnings")
+pass("config validation guards NaN/Inf/sub-1ms/booleans and debounces warnings")
 
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
@@ -560,6 +562,31 @@ else
     error(err_sp, 0)
   end
   pass("vim.system spawn failure clears in_flight without deadlock")
+
+  -- 7i. :checkhealth handles socket ping `result: null` (vim.NIL) without crash
+  reset_state()
+  local sp_h, _, _, stop_h = start_mock_server(function(req)
+    return { id = req.id, result = vim.NIL }
+  end)
+  local health_mod = require("herdr_navigator.health")
+  local orig_health = vim.health
+  local health_events = {}
+  vim.health = {
+    start = function() end,
+    ok = function(m) health_events[#health_events + 1] = "ok:" .. tostring(m) end,
+    info = function(m) health_events[#health_events + 1] = "info:" .. tostring(m) end,
+    warn = function(m) health_events[#health_events + 1] = "warn:" .. tostring(m) end,
+    error = function(m) health_events[#health_events + 1] = "error:" .. tostring(m) end,
+  }
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp_h
+  local ok_hc, hc_err = pcall(health_mod.check)
+  vim.health = orig_health
+  clear_env()
+  stop_h()
+  assert_true(ok_hc, "health.check must not crash on result:null: " .. tostring(hc_err))
+  assert_true(#health_events > 0, "health.check should emit diagnostics")
+  pass("health.check handles result:null (vim.NIL) without crash")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
