@@ -17,17 +17,24 @@ local MOD_MAP = {
   s = "shift",
 }
 
+local TOML_ESCAPE_MAP = {
+  ["\\"] = "\\\\",
+  ['"'] = '\\"',
+  ["\b"] = "\\b",
+  ["\t"] = "\\t",
+  ["\n"] = "\\n",
+  ["\f"] = "\\f",
+  ["\r"] = "\\r",
+}
+
 local function escape_toml_string(str)
-  return tostring(str)
-    :gsub("\\", "\\\\")
-    :gsub('"', '\\"')
-    :gsub("\r", "\\r")
-    :gsub("\n", "\\n")
-    :gsub("\t", "\\t")
+  return (tostring(str):gsub('[\\"%z\1-\31\127]', function(c)
+    return TOML_ESCAPE_MAP[c] or string.format("\\u%04x", string.byte(c))
+  end))
 end
 
 local function sanitize_comment(str)
-  return tostring(str):gsub("[\r\n]+", " ")
+  return (tostring(str):gsub("[%z\1-\8\10-\31\127]+", " "))
 end
 
 local function shell_quote(arg)

@@ -93,6 +93,24 @@ call s:assert(stridx(s:unsafe_snip, 'key = "ctrl+\"') < 0, '<C-\> must not emit 
 call s:assert(stridx(s:unsafe_snip, '--key ;') < 0, '; must not emit unquoted shell command separator')
 call s:assert(stridx(s:unsafe_snip, "WARNING: '<C-\\>' (left)") >= 0, '<C-\> must emit warning comment')
 call s:assert(stridx(s:unsafe_snip, "WARNING: ';' (up)") >= 0, '; must emit warning comment')
+
+" Punctuation modifier keys (<A-,>, <C-=>) and named keys (<A-Tab>, <F2>) must be accepted
+let g:herdr_navigator_keymaps = {'left': '<A-,>', 'down': '<C-=>', 'up': '<A-Tab>', 'right': '<F2>'}
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<A-,>', 'n')), '<A-,> mapping should be registered')
+call s:assert(!empty(maparg('<C-=>', 'n')), '<C-=> mapping should be registered')
+call s:assert(!empty(maparg('<A-Tab>', 'n')), '<A-Tab> mapping should be registered')
+call s:assert(!empty(maparg('<F2>', 'n')), '<F2> mapping should be registered')
+let s:ext_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:ext_snip, 'key = "alt+,"') >= 0, '<A-,> must map to alt+,')
+call s:assert(stridx(s:ext_snip, 'key = "ctrl+="') >= 0, '<C-=> must map to ctrl+=')
+call s:assert(stridx(s:ext_snip, 'key = "alt+tab"') >= 0, '<A-Tab> must map to alt+tab')
+call s:assert(stridx(s:ext_snip, 'key = "f2"') >= 0, '<F2> must map to f2')
+
+" Map-argument keywords (<silent>, <Leader>) must be rejected by safe key notation guard
+let g:herdr_navigator_keymaps = {'left': '<silent>', 'down': '<Leader>', 'up': '<C-k>', 'right': '<C-l>'}
+let s:guard_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:guard_snip, 'type = "plugin_action"') >= 0, 'map-argument pseudo-keys must fall back to defaults')
 unlet g:herdr_navigator_keymaps
 
 " 7. Internal split wrap with g:herdr_navigator_at_edge = 'wrap'

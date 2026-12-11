@@ -343,6 +343,19 @@ assert_true(
   quoted_snip:find([[command = "'/tmp/My \"Dir\"/it'\\''s/repo/bin/herdr-nav' --key alt+h left"]], 1, true) ~= nil,
   "snippet must POSIX-quote and TOML-escape paths with spaces and quotes"
 )
+
+-- Regression: TOML basic strings and comments must escape/strip all control characters (\b, \f, ESC)
+config.plugin_root = function()
+  return "/tmp/dir\b\f\27repo"
+end
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "\27[31m", down = "\b", up = "\f", right = "<A-h>" },
+})
+local ctrl_snip = init.config_snippet()
+config.plugin_root = orig_plugin_root
+assert_true(ctrl_snip:find("[\1-\8\11-\31\127]") == nil, "snippet must not contain raw control bytes")
+assert_true(ctrl_snip:find("\\b\\f\\u001b", 1, true) ~= nil, "TOML basic string must escape \\b, \\f, and \\u001b")
 pass("custom keymaps registration and :HerdrNavigatorConfig auto-sync")
 
 -- 6g. Internal split wrap when at_edge='wrap' outside multiplexer

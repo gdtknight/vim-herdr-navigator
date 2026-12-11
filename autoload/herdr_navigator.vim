@@ -67,10 +67,10 @@ function! s:is_safe_key_notation(lhs) abort
   if type(a:lhs) != v:t_string || empty(a:lhs)
     return 0
   endif
-  if a:lhs =~# '^<\([CcAaMmSs]-\)\+[A-Za-z0-9\[\]\\-]>$'
+  if a:lhs =~# '^<\([CcAaMmSs]-\)\+[A-Za-z0-9,.:/_=\[\]\\-]>$'
     return 1
   endif
-  if a:lhs =~# '^<\([CcAaMmSs]-\)*\(Left\|Right\|Up\|Down\)>$'
+  if a:lhs =~? '^<\([CcAaMmSs]-\)*\(Left\|Right\|Up\|Down\|Tab\|Space\|Home\|End\|PageUp\|PageDown\|Insert\|Del\|BS\|CR\|Esc\|F[1-9]\|F1[0-9]\|F2[0-4]\)>$'
     return 1
   endif
   return a:lhs =~# '^[A-Za-z0-9,.;:/?+=_-]$'
@@ -853,14 +853,16 @@ endfunction
 function! s:escape_toml_string(str) abort
   let l:s = substitute(a:str, '\\', '\\\\', 'g')
   let l:s = substitute(l:s, '"', '\\"', 'g')
-  let l:s = substitute(l:s, "\r", '\\r', 'g')
-  let l:s = substitute(l:s, "\n", '\\n', 'g')
+  let l:s = substitute(l:s, "\b", '\\b', 'g')
   let l:s = substitute(l:s, "\t", '\\t', 'g')
-  return l:s
+  let l:s = substitute(l:s, "\n", '\\n', 'g')
+  let l:s = substitute(l:s, "\f", '\\f', 'g')
+  let l:s = substitute(l:s, "\r", '\\r', 'g')
+  return substitute(l:s, '[\x01-\x1f\x7f]', '\=printf("\\u%04x", char2nr(submatch(0)))', 'g')
 endfunction
 
 function! s:sanitize_comment(str) abort
-  return substitute(a:str, '[\r\n]\+', ' ', 'g')
+  return substitute(a:str, '[\x01-\x08\x0a-\x1f\x7f]\+', ' ', 'g')
 endfunction
 
 function! s:shell_quote(arg) abort
