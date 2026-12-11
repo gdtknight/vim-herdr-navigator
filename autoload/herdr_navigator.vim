@@ -67,7 +67,10 @@ function! s:is_safe_key_notation(lhs) abort
   if type(a:lhs) != v:t_string || empty(a:lhs)
     return 0
   endif
-  if a:lhs =~# '^<\([CcAaMmSs]-\)\+\([A-Za-z0-9\[\]\\]\|Left\|Right\|Up\|Down\)>$'
+  if a:lhs =~# '^<\([CcAaMmSs]-\)\+[A-Za-z0-9\[\]\\-]>$'
+    return 1
+  endif
+  if a:lhs =~# '^<\([CcAaMmSs]-\)*\(Left\|Right\|Up\|Down\)>$'
     return 1
   endif
   return a:lhs =~# '^[A-Za-z0-9,.;:/?+=_-]$'
@@ -851,22 +854,18 @@ function! s:vim_key_to_herdr_key(lhs) abort
   if a:lhs[0] !=# '<' || a:lhs[len(a:lhs) - 1] !=# '>'
     return len(a:lhs) == 1 ? tolower(a:lhs) : ''
   endif
-  let l:inner = strpart(a:lhs, 1, len(a:lhs) - 2)
-  let l:parts = split(l:inner, '-')
-  if len(l:parts) < 2
-    return tolower(l:inner)
-  endif
+  let l:rest = strpart(a:lhs, 1, len(a:lhs) - 2)
   let l:mod_map = {'c': 'ctrl', 'a': 'alt', 'm': 'alt', 's': 'shift'}
-  let l:out = []
-  for l:m in l:parts[:-2]
-    let l:mapped = get(l:mod_map, tolower(l:m), '')
-    if empty(l:mapped)
-      return ''
-    endif
-    call add(l:out, l:mapped)
-  endfor
-  call add(l:out, tolower(l:parts[-1]))
-  return join(l:out, '+')
+  let l:mods = []
+  while l:rest =~# '^[CcAaMmSs]-.\+$'
+    call add(l:mods, l:mod_map[tolower(l:rest[0])])
+    let l:rest = strpart(l:rest, 2)
+  endwhile
+  if empty(l:mods)
+    return l:rest =~# '^[A-Za-z0-9]\+$' ? tolower(l:rest) : ''
+  endif
+  call add(l:mods, tolower(l:rest))
+  return join(l:mods, '+')
 endfunction
 
 function! herdr_navigator#config_snippet() abort
@@ -875,16 +874,19 @@ function! herdr_navigator#config_snippet() abort
   let l:dirs = ['left', 'down', 'up', 'right']
   let l:has_custom = 0
   let l:resolved = {}
+  let l:unmapped = {}
   for l:dir in l:dirs
     let l:lhs = l:keymaps[l:dir]
     if !empty(l:lhs)
       let l:hk = s:vim_key_to_herdr_key(l:lhs)
-      if empty(l:hk)
-        let l:hk = s:default_herdr_keys[l:dir]
-      endif
-      let l:resolved[l:dir] = l:hk
-      if l:hk !=# s:default_herdr_keys[l:dir]
+      if !empty(l:hk)
+        let l:resolved[l:dir] = l:hk
+        if l:hk !=# s:default_herdr_keys[l:dir]
+          let l:has_custom = 1
+        endif
+      else
         let l:has_custom = 1
+        let l:unmapped[l:dir] = l:lhs
       endif
     endif
   endfor
@@ -903,6 +905,15 @@ function! herdr_navigator#config_snippet() abort
               \ 'key = "' . l:hk . '"',
               \ 'type = "shell"',
               \ 'command = "' . s:plugin_root . '/bin/herdr-nav --key ' . l:hk . l:edge_flag . ' ' . l:dir . '"',
+              \ '',
+              \ ])
+      elseif has_key(l:unmapped, l:dir)
+        call extend(l:lines, [
+              \ "# WARNING: '" . l:unmapped[l:dir] . "' (" . l:dir . ') could not be mapped to a Herdr key automatically; replace <herdr-key>:',
+              \ '# [[keys.command]]',
+              \ '# key = "<herdr-key>"',
+              \ '# type = "shell"',
+              \ '# command = "' . s:plugin_root . '/bin/herdr-nav --key <herdr-key>' . l:edge_flag . ' ' . l:dir . '"',
               \ '',
               \ ])
       endif

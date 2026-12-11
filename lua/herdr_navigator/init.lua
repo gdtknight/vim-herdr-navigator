@@ -25,23 +25,24 @@ local function vim_key_to_herdr_key(lhs)
   if not inner then
     return #lhs == 1 and lhs:lower() or nil
   end
-  local parts = {}
-  for token in inner:gmatch("[^%-]+") do
-    parts[#parts + 1] = token
-  end
-  if #parts < 2 then
-    return inner:lower()
-  end
-  local out = {}
-  for i = 1, #parts - 1 do
-    local m = MOD_MAP[parts[i]:lower()]
-    if not m then
-      return nil
+  local mods = {}
+  local rest = inner
+  while true do
+    local m_raw, tail = rest:match("^([CcAaMmSs])%-(.+)$")
+    if not m_raw or not tail or tail == "" then
+      break
     end
-    out[#out + 1] = m
+    mods[#mods + 1] = MOD_MAP[m_raw:lower()]
+    rest = tail
   end
-  out[#out + 1] = parts[#parts]:lower()
-  return table.concat(out, "+")
+  if #mods == 0 then
+    if rest:match("^[A-Za-z0-9]+$") then
+      return rest:lower()
+    end
+    return nil
+  end
+  mods[#mods + 1] = rest:lower()
+  return table.concat(mods, "+")
 end
 
 function M.setup(opts)
@@ -115,13 +116,19 @@ function M.config_snippet()
   local dirs = { "left", "down", "up", "right" }
   local has_custom_keys = false
   local resolved_keys = {}
+  local unmapped_keys = {}
   for _, dir in ipairs(dirs) do
     local lhs = keymaps[dir]
     if lhs ~= false then
-      local hk = vim_key_to_herdr_key(lhs) or DEFAULT_HERDR_KEYS[dir]
-      resolved_keys[dir] = hk
-      if hk ~= DEFAULT_HERDR_KEYS[dir] then
+      local hk = vim_key_to_herdr_key(lhs)
+      if hk then
+        resolved_keys[dir] = hk
+        if hk ~= DEFAULT_HERDR_KEYS[dir] then
+          has_custom_keys = true
+        end
+      else
         has_custom_keys = true
+        unmapped_keys[dir] = tostring(lhs)
       end
     end
   end
@@ -129,16 +136,33 @@ function M.config_snippet()
   local at_edge_flag = cfg.at_edge == "wrap" and " --at-edge wrap" or ""
   if has_custom_keys then
     local lines = {
-      "# Custom keymaps detected: use type = \"shell\" with --key in ~/.config/herdr/config.toml",
+      '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
       "",
     }
     for _, dir in ipairs(dirs) do
       local hk = resolved_keys[dir]
+      local raw_unmapped = unmapped_keys[dir]
       if hk then
         lines[#lines + 1] = "[[keys.command]]"
         lines[#lines + 1] = string.format('key = "%s"', hk)
         lines[#lines + 1] = 'type = "shell"'
         lines[#lines + 1] = string.format('command = "%s/bin/herdr-nav --key %s%s %s"', root, hk, at_edge_flag, dir)
+        lines[#lines + 1] = ""
+      elseif raw_unmapped then
+        lines[#lines + 1] = string.format(
+          "# WARNING: '%s' (%s) could not be mapped to a Herdr key automatically; replace <herdr-key>:",
+          raw_unmapped,
+          dir
+        )
+        lines[#lines + 1] = "# [[keys.command]]"
+        lines[#lines + 1] = '# key = "<herdr-key>"'
+        lines[#lines + 1] = '# type = "shell"'
+        lines[#lines + 1] = string.format(
+          '# command = "%s/bin/herdr-nav --key <herdr-key>%s %s"',
+          root,
+          at_edge_flag,
+          dir
+        )
         lines[#lines + 1] = ""
       end
     end

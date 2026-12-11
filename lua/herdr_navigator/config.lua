@@ -114,7 +114,7 @@ local function validate_keymaps(raw)
   local out = {}
   for _, dir in ipairs(KEYMAP_DIRS) do
     local v = raw[dir]
-    if v == false or v == "" then
+    if v == false or v == "" or v == 0 then
       out[dir] = false
     elseif type(v) == "string" then
       out[dir] = v

@@ -80,6 +80,7 @@ def run_router(args: list[str], extra_env: dict[str, str]) -> subprocess.Complet
         "HERDR_PLUGIN_ROOT",
         "HERDR_NAV_PASSTHROUGH_RE",
         "HERDR_NAV_ZOOM_BEHAVIOR",
+        "HERDR_NAV_AT_EDGE",
     ):
         env.pop(k, None)
     env.update(extra_env)

@@ -76,6 +76,15 @@ call s:assert(stridx(s:custom_snip, ' right') < 0, 'disabled right direction sho
 let g:herdr_navigator_keymaps = {'left': '<C-h>|echo bad'}
 call herdr_navigator#apply_default_mappings()
 call s:assert(stridx(herdr_navigator#config_snippet(), 'type = "plugin_action"') >= 0, 'unsafe key notation must fall back to default')
+
+" Unmodified arrow key (<Left>) and hyphen key (<C-->, <C-S-->) support
+let g:herdr_navigator_keymaps = {'left': '<Left>', 'down': '<C-->', 'up': '<C-S-->', 'right': 0}
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<Left>', 'n')), 'unmodified <Left> key should be registered')
+let s:hyphen_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:hyphen_snip, 'key = "left"') >= 0, '<Left> must map to left')
+call s:assert(stridx(s:hyphen_snip, 'key = "ctrl+-"') >= 0, '<C--> must map to ctrl+-')
+call s:assert(stridx(s:hyphen_snip, 'key = "ctrl+shift+-"') >= 0, '<C-S--> must map to ctrl+shift+-')
 unlet g:herdr_navigator_keymaps
 
 " 7. Internal split wrap with g:herdr_navigator_at_edge = 'wrap'

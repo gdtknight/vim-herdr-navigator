@@ -38,6 +38,7 @@ local function clear_env()
   vim.env.HERDR_PLUGIN_ROOT = nil
   vim.env.HERDR_NAV_PASSTHROUGH_RE = nil
   vim.env.HERDR_NAV_ZOOM_BEHAVIOR = nil
+  vim.env.HERDR_NAV_AT_EDGE = nil
   vim.env.TMUX = nil
 end
 
@@ -304,6 +305,17 @@ assert_true(custom_snip:find(" right", 1, true) == nil, "disabled right directio
 pcall(vim.keymap.del, "n", "<A-h>")
 pcall(vim.keymap.del, "n", "<A-j>")
 pcall(vim.keymap.del, "n", "<A-k>")
+
+-- Regression: hyphen keys (<C-->, <C-S-->) and unmapped custom keys (<Leader>h)
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "<C-->", down = "<C-S-->", up = "<Leader>k", right = 0 },
+})
+local edge_snip = init.config_snippet()
+assert_true(edge_snip:find('key = "ctrl+-"', 1, true) ~= nil, "<C--> must map to ctrl+-")
+assert_true(edge_snip:find('key = "ctrl+shift+-"', 1, true) ~= nil, "<C-S--> must map to ctrl+shift+-")
+assert_true(edge_snip:find("WARNING: '<Leader>k'", 1, true) ~= nil, "unmapped key must emit warning comment")
+assert_true(edge_snip:find(" right", 1, true) == nil, "numeric 0 keymap must disable right direction")
 pass("custom keymaps registration and :HerdrNavigatorConfig auto-sync")
 
 -- 6g. Internal split wrap when at_edge='wrap' outside multiplexer
