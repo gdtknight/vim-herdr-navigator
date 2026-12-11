@@ -9,8 +9,13 @@ let s:last_error = ''
 let s:notified = {}
 
 let s:wincmd_map = {'left': 'h', 'down': 'j', 'up': 'k', 'right': 'l'}
+let s:opposite_wincmd = {'left': 'l', 'down': 'k', 'up': 'j', 'right': 'h'}
+let s:opposite_dir = {'left': 'right', 'right': 'left', 'up': 'down', 'down': 'up'}
+let s:default_keymaps = {'left': '<C-h>', 'down': '<C-j>', 'up': '<C-k>', 'right': '<C-l>'}
+let s:default_herdr_keys = {'left': 'ctrl+h', 'down': 'ctrl+j', 'up': 'ctrl+k', 'right': 'ctrl+l'}
 let s:tmux_cmd_suffix = {'left': 'Left', 'down': 'Down', 'up': 'Up', 'right': 'Right'}
 let s:tmux_select_flag = {'left': '-L', 'down': '-D', 'up': '-U', 'right': '-R'}
+let s:max_wrap_steps = 32
 
 function! herdr_navigator#reset_for_test() abort
   let s:in_flight = 0
@@ -48,6 +53,47 @@ function! s:opt_zoom_behavior() abort
     return l:v
   endif
   return 'preserve'
+endfunction
+
+function! s:opt_at_edge() abort
+  let l:v = get(g:, 'herdr_navigator_at_edge', 'stop')
+  if index(['stop', 'wrap'], l:v) >= 0
+    return l:v
+  endif
+  return 'stop'
+endfunction
+
+function! s:is_safe_key_notation(lhs) abort
+  if type(a:lhs) != v:t_string || empty(a:lhs)
+    return 0
+  endif
+  if a:lhs =~# '^<\([CcAaMmSs]-\)\+\([A-Za-z0-9\[\]\\]\|Left\|Right\|Up\|Down\)>$'
+    return 1
+  endif
+  return a:lhs =~# '^[A-Za-z0-9,.;:/?+=_-]$'
+endfunction
+
+function! s:opt_keymaps() abort
+  let l:raw = get(g:, 'herdr_navigator_keymaps', {})
+  if type(l:raw) != v:t_dict
+    return copy(s:default_keymaps)
+  endif
+  let l:out = {}
+  for l:dir in ['left', 'down', 'up', 'right']
+    if !has_key(l:raw, l:dir)
+      let l:out[l:dir] = s:default_keymaps[l:dir]
+    else
+      let l:v = l:raw[l:dir]
+      if (type(l:v) == v:t_string && empty(l:v)) || (type(l:v) == v:t_number && l:v == 0) || l:v is# v:false
+        let l:out[l:dir] = ''
+      elseif s:is_safe_key_notation(l:v)
+        let l:out[l:dir] = l:v
+      else
+        let l:out[l:dir] = s:default_keymaps[l:dir]
+      endif
+    endif
+  endfor
+  return l:out
 endfunction
 
 function! s:opt_mux_priority() abort
@@ -104,17 +150,19 @@ function! herdr_navigator#expr_map(dir, raw_key, from_term) abort
 endfunction
 
 function! herdr_navigator#apply_default_mappings() abort
-  nnoremap <silent> <expr> <C-h> herdr_navigator#expr_map('left',  "\<C-h>", 0)
-  nnoremap <silent> <expr> <C-j> herdr_navigator#expr_map('down',  "\<C-j>", 0)
-  nnoremap <silent> <expr> <C-k> herdr_navigator#expr_map('up',    "\<C-k>", 0)
-  nnoremap <silent> <expr> <C-l> herdr_navigator#expr_map('right', "\<C-l>", 0)
-
-  if get(g:, 'herdr_navigator_terminal_mode', 0) && has('terminal') && exists(':tnoremap') == 2
-    tnoremap <silent> <expr> <C-h> herdr_navigator#expr_map('left',  "\<C-h>", 1)
-    tnoremap <silent> <expr> <C-j> herdr_navigator#expr_map('down',  "\<C-j>", 1)
-    tnoremap <silent> <expr> <C-k> herdr_navigator#expr_map('up',    "\<C-k>", 1)
-    tnoremap <silent> <expr> <C-l> herdr_navigator#expr_map('right', "\<C-l>", 1)
-  endif
+  let l:keymaps = s:opt_keymaps()
+  let l:term_ok = get(g:, 'herdr_navigator_terminal_mode', 0) && has('terminal') && exists(':tnoremap') == 2
+  for l:dir in ['left', 'down', 'up', 'right']
+    let l:lhs = l:keymaps[l:dir]
+    if empty(l:lhs) || !s:is_safe_key_notation(l:lhs)
+      continue
+    endif
+    let l:raw_expr = l:lhs[0] ==# '<' ? ('"\' . l:lhs . '"') : ("'" . l:lhs . "'")
+    execute 'nnoremap <silent> <expr> ' . l:lhs . " herdr_navigator#expr_map('" . l:dir . "', " . l:raw_expr . ', 0)'
+    if l:term_ok
+      execute 'tnoremap <silent> <expr> ' . l:lhs . " herdr_navigator#expr_map('" . l:dir . "', " . l:raw_expr . ', 1)'
+    endif
+  endfor
 endfunction
 
 function! s:is_saveable_buf(bufnr) abort
@@ -257,11 +305,14 @@ function! s:decode_first_json_line(text) abort
   endtry
 endfunction
 
-function! s:parse_focus_changed(text) abort
+function! s:parse_focus_info(text) abort
   let l:decoded = s:decode_first_json_line(a:text)
   let l:res = s:dict_get_dict(l:decoded, 'result')
   let l:focus = s:dict_get_dict(l:res, 'focus')
-  return get(l:focus, 'changed', v:false) is# v:true ? 1 : 0
+  let l:changed = get(l:focus, 'changed', v:false) is# v:true ? 1 : 0
+  let l:reason = type(get(l:focus, 'reason', '')) == v:t_string ? get(l:focus, 'reason', '') : ''
+  let l:focused_id = type(get(l:focus, 'focused_pane_id', '')) == v:t_string ? get(l:focus, 'focused_pane_id', '') : ''
+  return {'changed': l:changed, 'reason': l:reason, 'focused_pane_id': l:focused_id}
 endfunction
 
 function! s:parse_layout_zoomed(text) abort
@@ -269,6 +320,101 @@ function! s:parse_layout_zoomed(text) abort
   let l:res = s:dict_get_dict(l:decoded, 'result')
   let l:layout = s:dict_get_dict(l:res, 'layout')
   return get(l:layout, 'zoomed', v:false) is# v:true ? 1 : 0
+endfunction
+
+function! s:has_valid_rect(p) abort
+  if type(a:p) != v:t_dict
+    return 0
+  endif
+  let l:pid = get(a:p, 'pane_id', '')
+  let l:r = get(a:p, 'rect', {})
+  if type(l:pid) != v:t_string || empty(l:pid) || type(l:r) != v:t_dict
+    return 0
+  endif
+  return type(get(l:r, 'x', '')) == v:t_number
+        \ && type(get(l:r, 'y', '')) == v:t_number
+        \ && type(get(l:r, 'width', '')) == v:t_number
+        \ && type(get(l:r, 'height', '')) == v:t_number
+endfunction
+
+function! s:is_better_wrap_pane(cand, best, dir) abort
+  if empty(a:best)
+    return 1
+  endif
+  let l:cr = a:cand.rect
+  let l:br = a:best.rect
+  if a:dir ==# 'left'
+    let l:ce = l:cr.x + l:cr.width
+    let l:be = l:br.x + l:br.width
+    return l:ce > l:be || (l:ce == l:be && l:cr.x > l:br.x)
+  elseif a:dir ==# 'right'
+    return l:cr.x < l:br.x
+  elseif a:dir ==# 'up'
+    let l:ce = l:cr.y + l:cr.height
+    let l:be = l:br.y + l:br.height
+    return l:ce > l:be || (l:ce == l:be && l:cr.y > l:br.y)
+  endif
+  return l:cr.y < l:br.y
+endfunction
+
+function! s:find_wrap_target(focus, dir, fallback_pane_id) abort
+  let l:layout = s:dict_get_dict(a:focus, 'layout')
+  let l:panes = get(l:layout, 'panes', [])
+  if type(l:panes) != v:t_list || len(l:panes) < 2
+    return ''
+  endif
+  let l:raw_src = get(a:focus, 'source_pane_id', '')
+  let l:src_id = (type(l:raw_src) == v:t_string && !empty(l:raw_src)) ? l:raw_src : a:fallback_pane_id
+  let l:src = {}
+  for l:p in l:panes
+    if !s:has_valid_rect(l:p)
+      continue
+    endif
+    if !empty(l:src_id) && l:p.pane_id ==# l:src_id
+      let l:src = l:p
+      break
+    endif
+    if empty(l:src) && get(l:p, 'focused', v:false) is# v:true
+      let l:src = l:p
+    endif
+  endfor
+  if empty(l:src)
+    return ''
+  endif
+
+  let l:horiz = (a:dir ==# 'left' || a:dir ==# 'right')
+  let l:best_overlap = {}
+  let l:best_any = {}
+  for l:p in l:panes
+    if !s:has_valid_rect(l:p) || l:p.pane_id ==# l:src.pane_id
+      continue
+    endif
+    if l:horiz
+      let l:overlaps = l:p.rect.y < l:src.rect.y + l:src.rect.height && l:src.rect.y < l:p.rect.y + l:p.rect.height
+    else
+      let l:overlaps = l:p.rect.x < l:src.rect.x + l:src.rect.width && l:src.rect.x < l:p.rect.x + l:p.rect.width
+    endif
+    if l:overlaps && s:is_better_wrap_pane(l:p, l:best_overlap, a:dir)
+      let l:best_overlap = l:p
+    endif
+    if s:is_better_wrap_pane(l:p, l:best_any, a:dir)
+      let l:best_any = l:p
+    endif
+  endfor
+  let l:chosen = !empty(l:best_overlap) ? l:best_overlap : l:best_any
+  return !empty(l:chosen) ? l:chosen.pane_id : ''
+endfunction
+
+function! s:wrap_internal_split(dir, orig_win) abort
+  if win_getid() != a:orig_win
+    return 0
+  endif
+  let l:opp = get(s:opposite_wincmd, a:dir, '')
+  if empty(l:opp)
+    return 0
+  endif
+  silent! execute '999wincmd ' . l:opp
+  return win_getid() != a:orig_win
 endfunction
 
 function! s:has_rpc_error(resp) abort
@@ -281,12 +427,13 @@ function! s:maybe_restore_term(ctx) abort
   endif
 endfunction
 
-function! s:finish_nav(ctx, changed) abort
+function! s:finish_nav(ctx, changed, ...) abort
   if a:ctx.done
     return
   endif
   let a:ctx.done = 1
   let s:in_flight = 0
+  let l:reason = a:0 >= 1 ? a:1 : ''
 
   if a:changed
     let l:save_mode = s:opt_save_on_switch()
@@ -294,6 +441,12 @@ function! s:finish_nav(ctx, changed) abort
       call s:save_buffers(l:save_mode)
     endif
     return
+  endif
+
+  if a:ctx.at_edge ==# 'wrap' && l:reason ==# 'no_neighbor'
+    if s:wrap_internal_split(a:ctx.dir, a:ctx.orig_win)
+      return
+    endif
   endif
 
   call s:maybe_restore_term(a:ctx)
@@ -383,13 +536,42 @@ function! s:socket_rpc(sock_path, req_dict, on_result, on_fail) abort
 endfunction
 
 " Tier 3: Stale-safe herdr CLI fallback
-function! s:handle_cli_exit(ctx, out, status) abort
+function! s:handle_cli_wrap_step(herdr_bin, ctx, cur_pane, steps, moved_any, out, status) abort
+  if a:status != 0
+    call s:finish_nav(a:ctx, a:moved_any, a:moved_any ? '' : 'no_neighbor')
+    return
+  endif
+  let l:info = s:parse_focus_info(join(a:out, "\n"))
+  if !l:info.changed
+    call s:finish_nav(a:ctx, a:moved_any, a:moved_any ? '' : 'no_neighbor')
+    return
+  endif
+  let l:next_pane = !empty(l:info.focused_pane_id) ? l:info.focused_pane_id : a:cur_pane
+  call s:wrap_cli_opposite(a:herdr_bin, a:ctx, l:next_pane, a:steps + 1, 1)
+endfunction
+
+function! s:wrap_cli_opposite(herdr_bin, ctx, cur_pane, steps, moved_any) abort
+  if a:steps >= s:max_wrap_steps
+    call s:finish_nav(a:ctx, a:moved_any, a:moved_any ? '' : 'no_neighbor')
+    return
+  endif
+  let l:opp = s:opposite_dir[a:ctx.dir]
+  let l:cmd = [a:herdr_bin, 'pane', 'focus', '--direction', l:opp, '--pane', a:cur_pane]
+  call s:run_cli_cmd(l:cmd, {out, status -> s:handle_cli_wrap_step(a:herdr_bin, a:ctx, a:cur_pane, a:steps, a:moved_any, out, status)})
+endfunction
+
+function! s:handle_cli_exit(herdr_bin, ctx, out, status) abort
   if a:status != 0
     call s:record_error('cli_focus_failed', 'herdr pane focus exited with ' . a:status)
     call s:finish_nav(a:ctx, 0)
-  else
-    call s:finish_nav(a:ctx, s:parse_focus_changed(join(a:out, "\n")))
+    return
   endif
+  let l:info = s:parse_focus_info(join(a:out, "\n"))
+  if !l:info.changed && l:info.reason ==# 'no_neighbor' && a:ctx.at_edge ==# 'wrap'
+    call s:wrap_cli_opposite(a:herdr_bin, a:ctx, a:ctx.pane_id, 0, 0)
+    return
+  endif
+  call s:finish_nav(a:ctx, l:info.changed, l:info.reason)
 endfunction
 
 function! s:maybe_finish_job(st, on_done) abort
@@ -430,7 +612,7 @@ endfunction
 
 function! s:run_cli_focus(herdr_bin, ctx) abort
   let l:cmd = [a:herdr_bin, 'pane', 'focus', '--direction', a:ctx.dir, '--pane', a:ctx.pane_id]
-  call s:run_cli_cmd(l:cmd, {out, status -> s:handle_cli_exit(a:ctx, out, status)})
+  call s:run_cli_cmd(l:cmd, {out, status -> s:handle_cli_exit(a:herdr_bin, a:ctx, out, status)})
 endfunction
 
 function! s:handle_cli_layout_exit(herdr_bin, ctx, out, status) abort
@@ -471,7 +653,8 @@ endfunction
 " Tier 2: bin/herdr-nav --focus-only fallback
 function! s:handle_router_exit(ctx, out, status) abort
   if a:status == 0
-    call s:finish_nav(a:ctx, s:parse_focus_changed(join(a:out, "\n")))
+    let l:info = s:parse_focus_info(join(a:out, "\n"))
+    call s:finish_nav(a:ctx, l:info.changed, l:info.reason)
   else
     call s:run_herdr_cli(a:ctx)
   endif
@@ -480,14 +663,22 @@ endfunction
 function! s:run_router_or_cli(ctx) abort
   let l:router_bin = s:resolve_router_bin()
   if !empty(l:router_bin)
-    let l:cmd = [l:router_bin, '--focus-only', '--zoom', a:ctx.zoom, a:ctx.dir]
+    let l:cmd = [l:router_bin, '--focus-only', '--zoom', a:ctx.zoom, '--at-edge', a:ctx.at_edge, a:ctx.dir]
     call s:run_cli_cmd(l:cmd, {out, status -> s:handle_router_exit(a:ctx, out, status)})
     return
   endif
   call s:run_herdr_cli(a:ctx)
 endfunction
 
-function! s:handle_focus_resp(ctx, resp) abort
+function! s:handle_wrap_focus_resp(ctx, resp) abort
+  if s:has_rpc_error(a:resp)
+    call s:finish_nav(a:ctx, 0, 'no_neighbor')
+    return
+  endif
+  call s:finish_nav(a:ctx, 1)
+endfunction
+
+function! s:handle_focus_resp(sock, ctx, resp) abort
   if s:has_rpc_error(a:resp)
     call s:record_error('socket_focus_err', 'pane.focus_direction server error')
     call s:finish_nav(a:ctx, 0)
@@ -496,7 +687,25 @@ function! s:handle_focus_resp(ctx, resp) abort
   let l:res = s:dict_get_dict(a:resp, 'result')
   let l:focus = s:dict_get_dict(l:res, 'focus')
   let l:changed = get(l:focus, 'changed', v:false) is# v:true
-  call s:finish_nav(a:ctx, l:changed)
+  let l:reason = type(get(l:focus, 'reason', '')) == v:t_string ? get(l:focus, 'reason', '') : ''
+  if !l:changed && l:reason ==# 'no_neighbor' && a:ctx.at_edge ==# 'wrap'
+    let l:target = s:find_wrap_target(l:focus, a:ctx.dir, a:ctx.pane_id)
+    if !empty(l:target)
+      let l:wreq = {
+            \ 'id': 'focus_wrap',
+            \ 'method': 'pane.focus',
+            \ 'params': {'pane_id': l:target},
+            \ }
+      call s:socket_rpc(
+            \ a:sock,
+            \ l:wreq,
+            \ {wresp -> s:handle_wrap_focus_resp(a:ctx, wresp)},
+            \ {err -> s:finish_nav(a:ctx, 0, 'no_neighbor')}
+            \ )
+      return
+    endif
+  endif
+  call s:finish_nav(a:ctx, l:changed, l:reason)
 endfunction
 
 function! s:do_socket_focus(sock, ctx) abort
@@ -508,7 +717,7 @@ function! s:do_socket_focus(sock, ctx) abort
   call s:socket_rpc(
         \ a:sock,
         \ l:req,
-        \ {resp -> s:handle_focus_resp(a:ctx, resp)},
+        \ {resp -> s:handle_focus_resp(a:sock, a:ctx, resp)},
         \ {err -> s:run_router_or_cli(a:ctx)}
         \ )
 endfunction
@@ -616,6 +825,7 @@ function! herdr_navigator#navigate(dir, ...) abort
         \ 'dir': a:dir,
         \ 'pane_id': $HERDR_PANE_ID,
         \ 'zoom': s:opt_zoom_behavior(),
+        \ 'at_edge': s:opt_at_edge(),
         \ 'from_term': l:from_term,
         \ 'orig_win': l:orig_win,
         \ 'done': 0,
@@ -626,41 +836,105 @@ function! herdr_navigator#navigate(dir, ...) abort
   elseif l:backend ==# 'tmux'
     call s:tmux_navigate(l:ctx)
   else
+    if l:ctx.at_edge ==# 'wrap' && s:wrap_internal_split(a:dir, l:orig_win)
+      return 1
+    endif
     call s:maybe_restore_term(l:ctx)
   endif
   return 1
 endfunction
 
+function! s:vim_key_to_herdr_key(lhs) abort
+  if type(a:lhs) != v:t_string || empty(a:lhs)
+    return ''
+  endif
+  if a:lhs[0] !=# '<' || a:lhs[len(a:lhs) - 1] !=# '>'
+    return len(a:lhs) == 1 ? tolower(a:lhs) : ''
+  endif
+  let l:inner = strpart(a:lhs, 1, len(a:lhs) - 2)
+  let l:parts = split(l:inner, '-')
+  if len(l:parts) < 2
+    return tolower(l:inner)
+  endif
+  let l:mod_map = {'c': 'ctrl', 'a': 'alt', 'm': 'alt', 's': 'shift'}
+  let l:out = []
+  for l:m in l:parts[:-2]
+    let l:mapped = get(l:mod_map, tolower(l:m), '')
+    if empty(l:mapped)
+      return ''
+    endif
+    call add(l:out, l:mapped)
+  endfor
+  call add(l:out, tolower(l:parts[-1]))
+  return join(l:out, '+')
+endfunction
+
 function! herdr_navigator#config_snippet() abort
+  let l:keymaps = s:opt_keymaps()
+  let l:at_edge = s:opt_at_edge()
+  let l:dirs = ['left', 'down', 'up', 'right']
+  let l:has_custom = 0
+  let l:resolved = {}
+  for l:dir in l:dirs
+    let l:lhs = l:keymaps[l:dir]
+    if !empty(l:lhs)
+      let l:hk = s:vim_key_to_herdr_key(l:lhs)
+      if empty(l:hk)
+        let l:hk = s:default_herdr_keys[l:dir]
+      endif
+      let l:resolved[l:dir] = l:hk
+      if l:hk !=# s:default_herdr_keys[l:dir]
+        let l:has_custom = 1
+      endif
+    endif
+  endfor
+
+  let l:edge_flag = l:at_edge ==# 'wrap' ? ' --at-edge wrap' : ''
+  if l:has_custom
+    let l:lines = [
+          \ '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
+          \ '',
+          \ ]
+    for l:dir in l:dirs
+      if has_key(l:resolved, l:dir)
+        let l:hk = l:resolved[l:dir]
+        call extend(l:lines, [
+              \ '[[keys.command]]',
+              \ 'key = "' . l:hk . '"',
+              \ 'type = "shell"',
+              \ 'command = "' . s:plugin_root . '/bin/herdr-nav --key ' . l:hk . l:edge_flag . ' ' . l:dir . '"',
+              \ '',
+              \ ])
+      endif
+    endfor
+    return join(l:lines, "\n")
+  endif
+
   let l:lines = [
         \ '# Option 1 (Recommended): herdr plugin link + plugin_action',
         \ '# Run once:',
         \ '#   herdr plugin link ' . s:plugin_root,
         \ '# Then add to ~/.config/herdr/config.toml:',
-        \ '',
-        \ '[[keys.command]]',
-        \ 'key = "ctrl+h"',
-        \ 'type = "plugin_action"',
-        \ 'command = "vim-herdr-navigator.left"',
-        \ '',
-        \ '[[keys.command]]',
-        \ 'key = "ctrl+j"',
-        \ 'type = "plugin_action"',
-        \ 'command = "vim-herdr-navigator.down"',
-        \ '',
-        \ '[[keys.command]]',
-        \ 'key = "ctrl+k"',
-        \ 'type = "plugin_action"',
-        \ 'command = "vim-herdr-navigator.up"',
-        \ '',
-        \ '[[keys.command]]',
-        \ 'key = "ctrl+l"',
-        \ 'type = "plugin_action"',
-        \ 'command = "vim-herdr-navigator.right"',
-        \ '',
-        \ '# Option 2 (Alternative): direct shell binding without `herdr plugin link`',
-        \ '# command = "' . s:plugin_root . '/bin/herdr-nav left" (with type = "shell")',
         \ ]
+  if l:at_edge ==# 'wrap'
+    call add(l:lines, '# (For wrap in non-Vim panes, export HERDR_NAV_AT_EDGE=wrap)')
+  endif
+  call add(l:lines, '')
+  for l:dir in l:dirs
+    if has_key(l:resolved, l:dir)
+      call extend(l:lines, [
+            \ '[[keys.command]]',
+            \ 'key = "' . l:resolved[l:dir] . '"',
+            \ 'type = "plugin_action"',
+            \ 'command = "vim-herdr-navigator.' . l:dir . '"',
+            \ '',
+            \ ])
+    endif
+  endfor
+  call extend(l:lines, [
+        \ '# Option 2 (Alternative): direct shell binding without `herdr plugin link`',
+        \ '# command = "' . s:plugin_root . '/bin/herdr-nav' . l:edge_flag . ' left" (with type = "shell")',
+        \ ])
   return join(l:lines, "\n")
 endfunction
 

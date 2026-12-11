@@ -619,6 +619,63 @@ call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
         print("[PASS] vim-socket: newline-only CLI output avoids E684 and clears in_flight")
 
 
+def test_10_vim_socket_at_edge_wrap() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "wrap.sock"
+        target_file = Path(td) / "wrap.txt"
+        target_file.write_text("before\n", encoding="utf-8")
+
+        def h(req):
+            if req["method"] == "pane.focus_direction":
+                return {
+                    "id": req["id"],
+                    "result": {
+                        "type": "pane_focus_direction",
+                        "focus": {
+                            "changed": False,
+                            "reason": "no_neighbor",
+                            "source_pane_id": "w1:p1",
+                            "layout": {
+                                "zoomed": False,
+                                "focused_pane_id": "w1:p1",
+                                "panes": [
+                                    {"pane_id": "w1:p1", "focused": True, "rect": {"x": 0, "y": 0, "width": 40, "height": 20}},
+                                    {"pane_id": "w1:p2", "focused": False, "rect": {"x": 40, "y": 0, "width": 40, "height": 20}},
+                                    {"pane_id": "w1:p3", "focused": False, "rect": {"x": 80, "y": 0, "width": 40, "height": 20}},
+                                ],
+                            },
+                        },
+                    },
+                }
+            if req["method"] == "pane.focus":
+                return {"id": req["id"], "result": {"type": "ok"}}
+            return {"id": req["id"], "result": {"type": "ok"}}
+
+        srv = MockHerdrServer(sock, h)
+        srv.start()
+        try:
+            script = f"""
+let g:herdr_navigator_at_edge = 'wrap'
+let g:herdr_navigator_save_on_switch = 'update'
+edit {target_file}
+call setline(1, 'wrapped-vim')
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert [r["method"] for r in srv.requests] == ["pane.focus_direction", "pane.focus"], srv.requests
+            assert srv.requests[1]["params"] == {"pane_id": "w1:p3"}
+            assert target_file.read_text(encoding="utf-8").strip() == "wrapped-vim"
+            print("[PASS] vim-socket: Tier 1 at_edge='wrap' calls pane.focus and triggers save_on_switch")
+        finally:
+            srv.stop()
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -641,7 +698,8 @@ def main() -> None:
     test_07_vim_wall_saves_hidden_and_other_tab_buffers()
     test_08_vim_null_result_and_bufhidden_wipe_safety()
     test_09_vim_newline_only_cli_output_no_e684()
-    print("[OK] All 9 Classic Vim socket integration tests passed.")
+    test_10_vim_socket_at_edge_wrap()
+    print("[OK] All 10 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":

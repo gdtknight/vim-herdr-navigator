@@ -62,6 +62,38 @@ let s:snippet = herdr_navigator#config_snippet()
 call s:assert(stridx(s:snippet, 'type = "plugin_action"') >= 0, 'config_snippet should include plugin_action')
 call s:assert(stridx(s:snippet, 'vim-herdr-navigator.left') >= 0, 'config_snippet should include directional actions')
 
+" 6. Custom g:herdr_navigator_keymaps + unsafe notation guard + config_snippet sync
+let g:herdr_navigator_keymaps = {'left': '<A-h>', 'down': '<A-j>', 'up': '<A-k>', 'right': ''}
+let g:herdr_navigator_at_edge = 'wrap'
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<A-h>', 'n')), 'custom <A-h> mapping should be registered')
+let s:custom_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:custom_snip, 'key = "alt+h"') >= 0, 'custom snippet should include alt+h')
+call s:assert(stridx(s:custom_snip, '--key alt+h --at-edge wrap left') >= 0, 'custom snippet should pass --key and --at-edge')
+call s:assert(stridx(s:custom_snip, ' right') < 0, 'disabled right direction should be omitted')
+
+" Unsafe key notation must fall back to default <C-h> without executing injected command
+let g:herdr_navigator_keymaps = {'left': '<C-h>|echo bad'}
+call herdr_navigator#apply_default_mappings()
+call s:assert(stridx(herdr_navigator#config_snippet(), 'type = "plugin_action"') >= 0, 'unsafe key notation must fall back to default')
+unlet g:herdr_navigator_keymaps
+
+" 7. Internal split wrap with g:herdr_navigator_at_edge = 'wrap'
+let $HERDR_PANE_ID = ''
+let $TMUX = ''
+let g:herdr_navigator_at_edge = 'wrap'
+only
+vsplit
+vsplit
+999wincmd h
+let s:w_left = win_getid()
+999wincmd l
+let s:w_right = win_getid()
+call win_gotoid(s:w_left)
+call herdr_navigator#navigate('left', 1)
+call s:assert(win_getid() == s:w_right, 'at_edge=wrap should wrap leftmost split to rightmost split')
+only
+
 if !empty(s:errors)
   call writefile(s:errors, '/dev/stderr')
   cquit 1
