@@ -109,7 +109,7 @@ function! herdr_navigator#apply_default_mappings() abort
   nnoremap <silent> <expr> <C-k> herdr_navigator#expr_map('up',    "\<C-k>", 0)
   nnoremap <silent> <expr> <C-l> herdr_navigator#expr_map('right', "\<C-l>", 0)
 
-  if get(g:, 'herdr_navigator_terminal_mode', 0)
+  if get(g:, 'herdr_navigator_terminal_mode', 0) && has('terminal') && exists(':tnoremap') == 2
     tnoremap <silent> <expr> <C-h> herdr_navigator#expr_map('left',  "\<C-h>", 1)
     tnoremap <silent> <expr> <C-j> herdr_navigator#expr_map('down',  "\<C-j>", 1)
     tnoremap <silent> <expr> <C-k> herdr_navigator#expr_map('up',    "\<C-k>", 1)
