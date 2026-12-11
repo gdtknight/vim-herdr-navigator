@@ -59,13 +59,18 @@ class MockHerdrServer:
         self._thread.join(timeout=2)
 
 
-def run_vim_script(script_body: str, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
+def run_vim_script(
+    script_body: str,
+    extra_env: dict[str, str],
+    rtp_root: Path | None = None,
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     for k in ("HERDR_PANE_ID", "HERDR_ACTIVE_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "TMUX"):
         env.pop(k, None)
     env.update(extra_env)
+    use_root = rtp_root if rtp_root is not None else ROOT
     with tempfile.NamedTemporaryFile("w", suffix=".vim", delete=False) as tf:
-        tf.write(f"set runtimepath^={ROOT}\n")
+        tf.write(f"set runtimepath^={use_root}\n")
         tf.write("runtime plugin/herdr_navigator.vim\n")
         tf.write(script_body)
         tf.write("\nqa!\n")
@@ -220,6 +225,174 @@ endwhile
         print("[PASS] vim-socket: socket failure cleanly falls back via --focus-only / CLI")
 
 
+def test_04_vim_socket_hang_timeout_recovers_in_flight() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "hang.sock"
+        log_file = Path(td) / "calls.log"
+        mock_herdr = Path(td) / "herdr"
+        mock_herdr.write_text(
+            f"""#!/bin/sh
+echo "$@" >> "{log_file}"
+printf '{{"id":"f","result":{{"type":"pane_focus_direction","focus":{{"changed":true}}}}}}\\n'
+""",
+            encoding="utf-8",
+        )
+        mock_herdr.chmod(0o755)
+
+        # Build an unbuilt plugin rtp (no bin/herdr-nav) so timeout falls straight to mock CLI
+        unbuilt_rtp = Path(td) / "rtp"
+        unbuilt_rtp.mkdir()
+        (unbuilt_rtp / "plugin").symlink_to(ROOT / "plugin")
+        (unbuilt_rtp / "autoload").symlink_to(ROOT / "autoload")
+
+        stop_evt = threading.Event()
+        srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv_sock.bind(str(sock))
+        srv_sock.listen(4)
+        srv_sock.settimeout(0.1)
+        held_conns: list[socket.socket] = []
+
+        def accept_and_hang() -> None:
+            while not stop_evt.is_set():
+                try:
+                    conn, _ = srv_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                held_conns.append(conn)
+                try:
+                    conn.recv(4096)
+                except OSError:
+                    pass
+                # Intentionally keep connection open without writing a response
+                stop_evt.wait(timeout=3.0)
+
+        t = threading.Thread(target=accept_and_hang, daemon=True)
+        t.start()
+        try:
+            marker = Path(td) / "in_flight.txt"
+            script = f"""
+let g:herdr_navigator_socket_timeout_ms = 80
+let g:herdr_navigator_zoom_behavior = 'preserve'
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
+"""
+            proc = run_vim_script(
+                script,
+                {
+                    "HERDR_PANE_ID": "w1:p1",
+                    "HERDR_SOCKET_PATH": str(sock),
+                    "HERDR_BIN_PATH": str(mock_herdr),
+                },
+                rtp_root=unbuilt_rtp,
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert marker.read_text(encoding="utf-8").strip() == "0", "in_flight must clear after socket hang timeout"
+            calls = log_file.read_text(encoding="utf-8").strip().splitlines()
+            assert any("pane focus --direction right --pane w1:p1" in c for c in calls), calls
+            print("[PASS] vim-socket: Tier 1 async hang timeout closes channel, falls back, and clears in_flight")
+        finally:
+            stop_evt.set()
+            for c in held_conns:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            srv_sock.close()
+            t.join(timeout=2)
+
+
+def test_05_vim_tier3_cli_zoom_disable_and_unzoom() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        unbuilt_rtp = Path(td) / "rtp"
+        unbuilt_rtp.mkdir()
+        (unbuilt_rtp / "plugin").symlink_to(ROOT / "plugin")
+        (unbuilt_rtp / "autoload").symlink_to(ROOT / "autoload")
+
+        log_file = Path(td) / "calls.log"
+        mock_herdr = Path(td) / "herdr"
+        mock_herdr.write_text(
+            f"""#!/bin/sh
+echo "$@" >> "{log_file}"
+case "$1 $2" in
+  "pane layout")
+    printf '{{"id":"l","result":{{"type":"pane_layout","layout":{{"zoomed":true}}}}}}\\n'
+    ;;
+  "pane zoom")
+    printf '{{"id":"z","result":{{"type":"pane_zoom","zoom":{{"changed":true,"zoomed":false}}}}}}\\n'
+    ;;
+  "pane focus")
+    printf '{{"id":"f","result":{{"type":"pane_focus_direction","focus":{{"changed":true}}}}}}\\n'
+    ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        mock_herdr.chmod(0o755)
+
+        # 5a. disable blocks pane focus and skips save_on_switch
+        doc_disable = Path(td) / "disable.txt"
+        doc_disable.write_text("before\n", encoding="utf-8")
+        script_disable = f"""
+let g:herdr_navigator_zoom_behavior = 'disable'
+let g:herdr_navigator_save_on_switch = 'update'
+edit {doc_disable}
+call setline(1, 'unsaved')
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+"""
+        proc = run_vim_script(
+            script_disable,
+            {"HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(mock_herdr)},
+            rtp_root=unbuilt_rtp,
+        )
+        assert proc.returncode == 0, proc.stderr
+        calls_disable = log_file.read_text(encoding="utf-8").strip().splitlines()
+        assert calls_disable == ["pane layout --pane w1:p1"], calls_disable
+        assert doc_disable.read_text(encoding="utf-8").strip() == "before"
+
+        # 5b. unzoom calls layout -> zoom --off -> focus and saves modified buffer
+        log_file.write_text("", encoding="utf-8")
+        doc_unzoom = Path(td) / "unzoom.txt"
+        doc_unzoom.write_text("before\n", encoding="utf-8")
+        script_unzoom = f"""
+let g:herdr_navigator_zoom_behavior = 'unzoom'
+let g:herdr_navigator_save_on_switch = 'update'
+edit {doc_unzoom}
+call setline(1, 'saved-after-unzoom')
+call herdr_navigator#navigate('down', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+"""
+        proc2 = run_vim_script(
+            script_unzoom,
+            {"HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(mock_herdr)},
+            rtp_root=unbuilt_rtp,
+        )
+        assert proc2.returncode == 0, proc2.stderr
+        calls_unzoom = log_file.read_text(encoding="utf-8").strip().splitlines()
+        assert calls_unzoom == [
+            "pane layout --pane w1:p1",
+            "pane zoom --pane w1:p1 --off",
+            "pane focus --direction down --pane w1:p1",
+        ], calls_unzoom
+        assert doc_unzoom.read_text(encoding="utf-8").strip() == "saved-after-unzoom"
+        print("[PASS] vim-socket: Tier 3 CLI fallback enforces zoom_behavior=disable and unzoom")
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -236,7 +409,9 @@ def main() -> None:
     test_01_vim_socket_preserve_and_save()
     test_02_vim_socket_zoom_disable_and_unzoom()
     test_03_vim_tier2_fallback_when_socket_unavailable()
-    print("[OK] All 3 Classic Vim socket integration tests passed.")
+    test_04_vim_socket_hang_timeout_recovers_in_flight()
+    test_05_vim_tier3_cli_zoom_disable_and_unzoom()
+    print("[OK] All 5 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":

@@ -9,18 +9,26 @@ function M.setup(opts)
 
   local group = vim.api.nvim_create_augroup("HerdrNavigatorVeryLazy", { clear = true })
   if not cfg.no_mappings then
+    local function reapply()
+      vim.schedule(function()
+        if not config.is_setup_called() then
+          return
+        end
+        local latest = config.get()
+        if not latest.no_mappings then
+          navigator.register_mappings(latest, false)
+        end
+      end)
+    end
+
+    -- Also recover when setup() itself runs inside `event = "VeryLazy"`
+    reapply()
+
     vim.api.nvim_create_autocmd("User", {
       group = group,
       pattern = "VeryLazy",
       once = true,
-      callback = function()
-        vim.schedule(function()
-          local latest = config.get()
-          if not latest.no_mappings then
-            navigator.register_mappings(latest, false)
-          end
-        end)
-      end,
+      callback = reapply,
     })
   end
 
@@ -37,6 +45,10 @@ end
 
 function M.navigate(dir, ctx)
   return navigator.navigate(dir, ctx)
+end
+
+function M.expr_map(dir, raw_key, opts)
+  return navigator.expr_map(dir, raw_key, opts)
 end
 
 function M.left(ctx)

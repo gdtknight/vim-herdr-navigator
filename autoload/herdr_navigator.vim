@@ -62,6 +62,14 @@ function! s:opt_tmux_fallback() abort
   return !empty(get(g:, 'herdr_navigator_tmux_fallback', 1))
 endfunction
 
+function! s:opt_socket_timeout_ms() abort
+  let l:v = get(g:, 'herdr_navigator_socket_timeout_ms', 200)
+  if type(l:v) == v:t_number && l:v > 0
+    return l:v
+  endif
+  return 200
+endfunction
+
 function! s:record_error(key, msg) abort
   let s:last_error = a:msg
   if get(s:notified, a:key, 0)
@@ -207,6 +215,27 @@ function! s:parse_focus_changed(text) abort
   return 0
 endfunction
 
+function! s:parse_layout_zoomed(text) abort
+  if empty(a:text)
+    return 0
+  endif
+  let l:line = split(a:text, "\n")[0]
+  try
+    let l:decoded = json_decode(l:line)
+    if type(l:decoded) == v:t_dict
+      let l:res = get(l:decoded, 'result', {})
+      if type(l:res) == v:t_dict
+        let l:layout = get(l:res, 'layout', {})
+        if type(l:layout) == v:t_dict && get(l:layout, 'zoomed', v:false) is# v:true
+          return 1
+        endif
+      endif
+    endif
+  catch
+  endtry
+  return 0
+endfunction
+
 function! s:finish_nav(ctx, changed) abort
   if a:ctx.done
     return
@@ -228,12 +257,21 @@ function! s:finish_nav(ctx, changed) abort
 endfunction
 
 " Tier 1: Direct Unix Socket RPC via ch_open('unix:...', {'mode': 'nl'})
+function! s:cancel_rpc_timer(st) abort
+  if a:st.timer != -1
+    let l:tid = a:st.timer
+    let a:st.timer = -1
+    silent! call timer_stop(l:tid)
+  endif
+endfunction
+
 function! s:handle_rpc_msg(st, ch, msg, on_result, on_fail) abort
   if a:st.settled
     return
   endif
   let a:st.got = 1
   let a:st.settled = 1
+  call s:cancel_rpc_timer(a:st)
   silent! call ch_close(a:ch)
   try
     let l:decoded = json_decode(a:msg)
@@ -246,8 +284,18 @@ endfunction
 function! s:handle_rpc_close(st, ch, on_fail) abort
   if !a:st.settled
     let a:st.settled = 1
+    call s:cancel_rpc_timer(a:st)
     silent! call ch_close(a:ch)
     call a:on_fail('socket closed before response')
+  endif
+endfunction
+
+function! s:handle_rpc_timeout(st, ch, on_fail) abort
+  if !a:st.settled
+    let a:st.settled = 1
+    let a:st.timer = -1
+    silent! call ch_close(a:ch)
+    call a:on_fail('socket timeout')
   endif
 endfunction
 
@@ -256,19 +304,23 @@ function! s:socket_rpc(sock_path, req_dict, on_result, on_fail) abort
     call a:on_fail('channel unavailable')
     return
   endif
-  let l:st = {'got': 0, 'settled': 0}
+  let l:timeout_ms = s:opt_socket_timeout_ms()
+  let l:st = {'got': 0, 'settled': 0, 'timer': -1}
 
   silent! let l:ch = ch_open('unix:' . a:sock_path, {
         \ 'mode': 'nl',
         \ 'callback': {ch, msg -> s:handle_rpc_msg(l:st, ch, msg, a:on_result, a:on_fail)},
         \ 'close_cb': {ch -> s:handle_rpc_close(l:st, ch, a:on_fail)},
-        \ 'timeout': 200,
+        \ 'timeout': l:timeout_ms,
         \ })
   if ch_status(l:ch) !=# 'open'
     let l:st.settled = 1
     silent! call ch_close(l:ch)
     call a:on_fail('socket connect failed')
     return
+  endif
+  if has('timers')
+    let l:st.timer = timer_start(l:timeout_ms, {tid -> s:handle_rpc_timeout(l:st, l:ch, a:on_fail)})
   endif
   call ch_sendraw(l:ch, json_encode(a:req_dict) . "\n")
 endfunction
@@ -283,6 +335,42 @@ function! s:handle_cli_exit(ctx, out, status) abort
   endif
 endfunction
 
+function! s:run_cli_cmd(cmd, on_done) abort
+  if has('job')
+    let l:out = []
+    call job_start(a:cmd, {
+          \ 'out_cb': {ch, msg -> add(l:out, msg)},
+          \ 'exit_cb': {job, status -> a:on_done(l:out, status)},
+          \ })
+  else
+    let l:res = system(join(map(copy(a:cmd), 'shellescape(v:val)'), ' '))
+    call a:on_done([l:res], v:shell_error)
+  endif
+endfunction
+
+function! s:run_cli_focus(herdr_bin, ctx) abort
+  let l:cmd = [a:herdr_bin, 'pane', 'focus', '--direction', a:ctx.dir, '--pane', a:ctx.pane_id]
+  call s:run_cli_cmd(l:cmd, {out, status -> s:handle_cli_exit(a:ctx, out, status)})
+endfunction
+
+function! s:handle_cli_layout_exit(herdr_bin, ctx, out, status) abort
+  if a:status != 0
+    " Older Herdr without pane layout: safely fall back to preserve
+    call s:run_cli_focus(a:herdr_bin, a:ctx)
+    return
+  endif
+  if !s:parse_layout_zoomed(join(a:out, "\n"))
+    call s:run_cli_focus(a:herdr_bin, a:ctx)
+    return
+  endif
+  if a:ctx.zoom ==# 'disable'
+    call s:finish_nav(a:ctx, 0)
+    return
+  endif
+  let l:zcmd = [a:herdr_bin, 'pane', 'zoom', '--pane', a:ctx.pane_id, '--off']
+  call s:run_cli_cmd(l:zcmd, {zout, zstatus -> s:run_cli_focus(a:herdr_bin, a:ctx)})
+endfunction
+
 function! s:run_herdr_cli(ctx) abort
   let l:herdr_bin = s:resolve_herdr_bin()
   if empty(l:herdr_bin)
@@ -291,17 +379,13 @@ function! s:run_herdr_cli(ctx) abort
     return
   endif
 
-  let l:cmd = [l:herdr_bin, 'pane', 'focus', '--direction', a:ctx.dir, '--pane', a:ctx.pane_id]
-  if has('job')
-    let l:out = []
-    call job_start(l:cmd, {
-          \ 'out_cb': {ch, msg -> add(l:out, msg)},
-          \ 'exit_cb': {job, status -> s:handle_cli_exit(a:ctx, l:out, status)},
-          \ })
-  else
-    let l:res = system(join(map(copy(l:cmd), 'shellescape(v:val)'), ' '))
-    call s:handle_cli_exit(a:ctx, [l:res], v:shell_error)
+  if a:ctx.zoom ==# 'preserve'
+    call s:run_cli_focus(l:herdr_bin, a:ctx)
+    return
   endif
+
+  let l:lcmd = [l:herdr_bin, 'pane', 'layout', '--pane', a:ctx.pane_id]
+  call s:run_cli_cmd(l:lcmd, {out, status -> s:handle_cli_layout_exit(l:herdr_bin, a:ctx, out, status)})
 endfunction
 
 " Tier 2: bin/herdr-nav --focus-only fallback

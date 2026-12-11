@@ -60,3 +60,21 @@ for act in 'id = "left"' 'id = "down"' 'id = "up"' 'id = "right"'; do
   grep -Fq "$act" herdr-plugin.toml || fail "herdr-plugin.toml missing $act"
 done
 pass "herdr-plugin.toml contains all 4 directional actions"
+
+# 7. Verify VERSION SSOT matches manifest, C99 binary, C99 fallback macro, and POSIX sh router
+[ -f VERSION ] || fail "VERSION file missing"
+expected_ver=$(tr -d ' \t\r\n' < VERSION)
+[ -n "$expected_ver" ] || fail "VERSION file is empty"
+grep -Fq "version = \"$expected_ver\"" herdr-plugin.toml || fail "herdr-plugin.toml version does not match VERSION ($expected_ver)"
+grep -Fq "#define HERDR_NAV_VERSION \"$expected_ver\"" native/herdr_nav.c || fail "native/herdr_nav.c fallback HERDR_NAV_VERSION does not match VERSION ($expected_ver)"
+ver_bin=$(./bin/herdr-nav --version)
+case "$ver_bin" in
+  "herdr-nav $expected_ver "*) ;;
+  *) fail "bin/herdr-nav --version ($ver_bin) does not match VERSION ($expected_ver)" ;;
+esac
+ver_sh_script=$(sh bin/herdr-nav.sh --version)
+case "$ver_sh_script" in
+  "herdr-nav $expected_ver (sh)") ;;
+  *) fail "bin/herdr-nav.sh --version ($ver_sh_script) does not match VERSION ($expected_ver)" ;;
+esac
+pass "VERSION SSOT ($expected_ver) matches manifest, C99, and POSIX sh"

@@ -211,6 +211,44 @@ assert_eq(map_info.desc, "Navigate left (vim/herdr)", "herdr_navigator must recl
 assert_eq(map_info.expr, 1, "reclaimed <C-h> must remain an expr mapping")
 pass("VeryLazy keymap override recovery (LazyVim compatibility)")
 
+-- 6c. event = "VeryLazy" load-order recovery (setup runs inside VeryLazy before LazyVim overrides)
+reset_state()
+local grp_ev = vim.api.nvim_create_augroup("TestSimulateEventVeryLazy", { clear = true })
+vim.api.nvim_create_autocmd("User", {
+  group = grp_ev,
+  pattern = "VeryLazy",
+  once = true,
+  callback = function()
+    init.setup({ no_mappings = false })
+    vim.keymap.set("n", "<C-j>", "<C-w>j", { desc = "Go to Lower Window" })
+  end,
+})
+vim.api.nvim_exec_autocmds("User", { pattern = "VeryLazy" })
+vim.wait(50)
+local map_info_j = vim.fn.maparg("<C-j>", "n", false, true)
+assert_eq(map_info_j.desc, "Navigate down (vim/herdr)", "scheduled reapply must reclaim <C-j> when loaded on event = VeryLazy")
+assert_eq(map_info_j.expr, 1, "reclaimed <C-j> must remain an expr mapping")
+pass("event = VeryLazy load-order recovery")
+
+-- 6d. Public expr_map() helper preserves passthrough for lazy.nvim custom keys
+reset_state()
+init.setup({ no_mappings = true, ignore_filetypes = { "TelescopePrompt" } })
+local expr_buf = vim.api.nvim_get_current_buf()
+vim.bo[expr_buf].filetype = "TelescopePrompt"
+assert_eq(init.expr_map("left", "<C-h>"), "<C-h>", "expr_map must return raw key on ignored filetype")
+vim.bo[expr_buf].filetype = "lua"
+assert_eq(
+  init.expr_map("left", "<C-h>"),
+  "<Cmd>lua require('herdr_navigator').navigate('left')<CR>",
+  "expr_map must return navigate Cmd on normal buffer"
+)
+assert_eq(
+  init.expr_map("right", "<C-l>", { from_terminal = true }),
+  "<C-\\><C-n><Cmd>lua require('herdr_navigator').navigate('right', { from_terminal = true })<CR>",
+  "expr_map must include terminal exit sequence when from_terminal=true"
+)
+pass("public expr_map() helper preserves passthrough for custom keys")
+
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
 local sock_path, reqs, bind_err, stop_srv = start_mock_server(function(req)

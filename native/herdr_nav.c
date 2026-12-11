@@ -19,7 +19,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define HERDR_NAV_VERSION "0.1.0-dev"
+#ifndef HERDR_NAV_VERSION
+#define HERDR_NAV_VERSION "0.1.0"
+#endif
 #define MAX_RESP_BYTES 65536
 #define MAX_REQ_BYTES 2048
 #define MAX_JSON_DEPTH 32
