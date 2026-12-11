@@ -1,12 +1,14 @@
 VERSION := $(strip $(shell cat VERSION 2>/dev/null || echo 0.1.0))
 CC ?= cc
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Werror
+ASAN_CFLAGS ?= -O1 -g -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
 CPPFLAGS += -DHERDR_NAV_VERSION=\"$(VERSION)\"
+REQUIRE_SHELLCHECK ?= 0
 TARGET := bin/herdr-nav
 SRC_C := native/herdr_nav.c
 FALLBACK_SH := bin/herdr-nav.sh
 
-.PHONY: all build build-sh lint test test-e2e clean
+.PHONY: all build build-sh lint check-version test test-asan test-sh-mode test-e2e clean
 
 all: build
 
@@ -32,10 +34,25 @@ lint:
 	@for f in tests/*.sh; do [ -f "$$f" ] && sh -n "$$f"; done
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck "$(FALLBACK_SH)" tests/*.sh; \
+	elif [ "$(REQUIRE_SHELLCHECK)" = "1" ]; then \
+		echo "[lint] ERROR: shellcheck is required (REQUIRE_SHELLCHECK=1) but not installed" >&2; \
+		exit 1; \
 	else \
 		echo "[lint] shellcheck not installed; skipped (sh -n passed)"; \
 	fi
 	@echo "[lint] OK"
+
+check-version:
+	@expected="$(VERSION)"; \
+	[ -n "$$expected" ] || { echo "[version] VERSION file is empty" >&2; exit 1; }; \
+	if [ -n "$(TAG)" ] && [ "$(TAG)" != "v$$expected" ]; then \
+		echo "[version] Tag '$(TAG)' does not match VERSION 'v$$expected'" >&2; \
+		exit 1; \
+	fi; \
+	grep -Fq "version = \"$$expected\"" herdr-plugin.toml || { echo "[version] herdr-plugin.toml mismatch (expected $$expected)" >&2; exit 1; }; \
+	grep -Fq "#define HERDR_NAV_VERSION \"$$expected\"" "$(SRC_C)" || { echo "[version] $(SRC_C) mismatch (expected $$expected)" >&2; exit 1; }; \
+	grep -Fq "HERDR_NAV_VERSION=\"$$expected\"" "$(FALLBACK_SH)" || { echo "[version] $(FALLBACK_SH) mismatch (expected $$expected)" >&2; exit 1; }; \
+	echo "[version] OK ($$expected)"
 
 test: build
 	@sh tests/test_scaffold.sh
@@ -50,6 +67,28 @@ test: build
 	@if [ -f tests/test_vim_socket.py ] && command -v vim >/dev/null 2>&1; then \
 		python3 tests/test_vim_socket.py; \
 	fi
+
+test-asan:
+	@mkdir -p bin
+	@"$(CC)" $(CPPFLAGS) $(ASAN_CFLAGS) "$(SRC_C)" -o "$(TARGET)"
+	@chmod +x "$(TARGET)"
+	@echo "[test-asan] Running C99 router suite under ASan + UBSan..."
+	@ASAN_OPTIONS="halt_on_error=1:abort_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+		python3 tests/test_c_router.py; \
+		rc=$$?; \
+		$(MAKE) -s build >/dev/null; \
+		exit $$rc
+
+test-sh-mode: build-sh
+	@echo "[test-sh-mode] Running test suite with forced POSIX sh router..."
+	@( \
+		sh tests/test_sh_fallback.sh && \
+		if command -v nvim >/dev/null 2>&1; then nvim --headless -u NONE -l tests/test_nvim.lua; fi && \
+		if command -v vim >/dev/null 2>&1; then vim -Nu NONE --not-a-term -es -S tests/test_vim.vim && python3 tests/test_vim_socket.py; fi \
+	); \
+	rc=$$?; \
+	$(MAKE) -s build >/dev/null; \
+	exit $$rc
 
 test-e2e: build
 	@python3 tests/test_e2e_herdr.py
