@@ -542,6 +542,27 @@ def test_16_legacy_layout_error_falls_back_to_preserve() -> None:
     print("[PASS] C99: pane.layout server error safely falls back to preserve mode")
 
 
+def test_17_null_error_field_treated_as_success() -> None:
+    def h(req):
+        if req["method"] == "pane.focus_direction":
+            return {
+                "id": req["id"],
+                "error": None,
+                "result": {
+                    "type": "pane_focus_direction",
+                    "focus": {"changed": True, "source_pane_id": "w1:p1", "focused_pane_id": "w1:p2"},
+                },
+            }
+        raise AssertionError(f"Unexpected method: {req}")
+
+    proc, reqs = run_with_server(h, ["--focus-only", "right"], {"HERDR_PANE_ID": "w1:p1"})
+    assert proc.returncode == 0, proc.stderr
+    assert [r["method"] for r in reqs] == ["pane.focus_direction"]
+    out = json.loads(proc.stdout.strip())
+    assert out["result"]["focus"]["changed"] is True
+    print("[PASS] C99: explicit error:null field is treated as success")
+
+
 def main() -> None:
     ver = subprocess.run([str(BIN), "--version"], capture_output=True, text=True, check=True).stdout
     if "(c99)" not in ver:
@@ -565,9 +586,10 @@ def main() -> None:
         test_14_json_special_chars_escaped_roundtrip,
         test_15_unicode_escape_and_overlong_strings,
         test_16_legacy_layout_error_falls_back_to_preserve,
+        test_17_null_error_field_treated_as_success,
     ):
         fn()
-    print("[OK] All 16 C99 router Mock Socket tests passed.")
+    print("[OK] All 17 C99 router Mock Socket tests passed.")
 
 
 if __name__ == "__main__":

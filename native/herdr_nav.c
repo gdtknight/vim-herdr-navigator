@@ -440,6 +440,9 @@ static bool jp_parse_value(JsonParser *p) {
     }
     if (strncmp(p->src + p->pos, "null", 4) == 0) {
         p->pos += 4;
+        if (p->depth == 1 && p->path[0] && strcmp(p->path[0], "error") == 0) {
+            p->out->has_error = false;
+        }
         return true;
     }
     if (c == '-' || isdigit((unsigned char)c)) {
@@ -551,10 +554,12 @@ static void exec_sh_fallback(char **argv, const char *reason) {
 #ifdef __APPLE__
     uint32_t sz = (uint32_t)sizeof(exe_buf);
     if (_NSGetExecutablePath(exe_buf, &sz) == 0) {
-        char *slash = strrchr(exe_buf, '/');
+        char real_buf[PATH_MAX];
+        char *resolved = realpath(exe_buf, real_buf) != NULL ? real_buf : exe_buf;
+        char *slash = strrchr(resolved, '/');
         if (slash != NULL) {
             *slash = '\0';
-            int n = snprintf(cand, sizeof(cand), "%s/herdr-nav.sh", exe_buf);
+            int n = snprintf(cand, sizeof(cand), "%s/herdr-nav.sh", resolved);
             if (n > 0 && (size_t)n < sizeof(cand)) {
                 try_exec_candidate(cand, argv, orig_argv0);
             }
@@ -599,18 +604,23 @@ static void exec_sh_fallback(char **argv, const char *reason) {
     exit(1);
 }
 
-/* ---------- Main ---------- */
+/* ---------- CLI Argument Parsing & Routing Steps ---------- */
 
-int main(int argc, char **argv) {
-    signal(SIGPIPE, SIG_IGN);
+typedef struct {
+    bool focus_only;
+    const char *key;
+    const char *zoom_mode;
+    const char *direction;
+} CliOptions;
 
-    bool focus_only = false;
+/* Returns -1 to continue execution, or >= 0 as process exit code. */
+static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
+    memset(opts, 0, sizeof(*opts));
     const char *key_override = NULL;
-    const char *zoom_mode = getenv("HERDR_NAV_ZOOM_BEHAVIOR");
-    if (zoom_mode == NULL || zoom_mode[0] == '\0') {
-        zoom_mode = "preserve";
+    opts->zoom_mode = getenv("HERDR_NAV_ZOOM_BEHAVIOR");
+    if (opts->zoom_mode == NULL || opts->zoom_mode[0] == '\0') {
+        opts->zoom_mode = "preserve";
     }
-    const char *direction = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-V") == 0) {
@@ -622,7 +632,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--focus-only") == 0) {
-            focus_only = true;
+            opts->focus_only = true;
             continue;
         }
         if (strcmp(argv[i], "--key") == 0) {
@@ -638,31 +648,185 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "herdr-nav: --zoom requires a value\n");
                 return 2;
             }
-            zoom_mode = argv[++i];
+            opts->zoom_mode = argv[++i];
             continue;
         }
         if (argv[i][0] == '-') {
             fprintf(stderr, "herdr-nav: unknown option: %s\n", argv[i]);
             return 2;
         }
-        if (direction != NULL) {
+        if (opts->direction != NULL) {
             fprintf(stderr, "herdr-nav: unexpected extra argument: %s\n", argv[i]);
             return 2;
         }
-        direction = argv[i];
+        opts->direction = argv[i];
     }
 
-    if (direction == NULL || !is_valid_direction(direction)) {
+    if (opts->direction == NULL || !is_valid_direction(opts->direction)) {
         fprintf(stderr, "herdr-nav: invalid or missing direction\n");
         print_usage(stderr);
         return 2;
     }
-    if (!is_valid_zoom(zoom_mode)) {
-        fprintf(stderr, "herdr-nav: invalid zoom mode: %s\n", zoom_mode);
+    if (!is_valid_zoom(opts->zoom_mode)) {
+        fprintf(stderr, "herdr-nav: invalid zoom mode: %s\n", opts->zoom_mode);
         return 2;
     }
 
-    const char *key = (key_override != NULL) ? key_override : default_key_for_dir(direction);
+    opts->key = (key_override != NULL) ? key_override : default_key_for_dir(opts->direction);
+    return -1;
+}
+
+/* Returns -1 to continue to focus, or >= 0 as process exit code. */
+static int detect_and_forward_key(const char *sock_path, const char *pane_id,
+                                  const char *key, char **argv,
+                                  char *req, size_t req_cap,
+                                  char *resp, size_t resp_cap) {
+    size_t pos = 0;
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"1\",\"method\":\"pane.process_info\",\"params\":{") ||
+        !append_pane_id_field(req, req_cap, &pos, pane_id) ||
+        !append_raw(req, req_cap, &pos, "}}\n")) {
+        fprintf(stderr, "herdr-nav: failed to encode pane.process_info request\n");
+        return 1;
+    }
+
+    if (!sock_rpc(sock_path, req, resp, resp_cap)) {
+        exec_sh_fallback(argv, "socket RPC failed for pane.process_info");
+    }
+
+    Matcher matcher;
+    if (!matcher_init(&matcher)) {
+        fprintf(stderr, "herdr-nav: failed to compile built-in regex\n");
+        return 1;
+    }
+    ParseResult pr;
+    bool parsed = parse_herdr_json(resp, &matcher, &pr);
+    matcher_free(&matcher);
+
+    if (!parsed) {
+        exec_sh_fallback(argv, "failed to parse pane.process_info JSON");
+    }
+    if (pr.has_error) {
+        fprintf(stderr, "herdr-nav: pane.process_info error: %s\n", resp);
+        return 1;
+    }
+    if (!pr.process_matched) {
+        return -1;
+    }
+
+    const char *target_pane = pane_id;
+    if (target_pane == NULL && pr.has_resolved_pane_id) {
+        target_pane = pr.resolved_pane_id;
+    }
+    if (target_pane == NULL || target_pane[0] == '\0') {
+        fprintf(stderr, "herdr-nav: cannot forward key without resolved pane_id\n");
+        return 1;
+    }
+
+    pos = 0;
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"2\",\"method\":\"pane.send_keys\",\"params\":{\"pane_id\":") ||
+        !append_json_string(req, req_cap, &pos, target_pane) ||
+        !append_raw(req, req_cap, &pos, ",\"keys\":[") ||
+        !append_json_string(req, req_cap, &pos, key) ||
+        !append_raw(req, req_cap, &pos, "]}}\n")) {
+        fprintf(stderr, "herdr-nav: failed to encode pane.send_keys request\n");
+        return 1;
+    }
+
+    if (!sock_rpc(sock_path, req, resp, resp_cap)) {
+        exec_sh_fallback(argv, "socket RPC failed for pane.send_keys");
+    }
+    ParseResult send_pr;
+    if (!parse_herdr_json(resp, NULL, &send_pr) || send_pr.has_error) {
+        fprintf(stderr, "herdr-nav: pane.send_keys error: %s\n", resp);
+        return 1;
+    }
+    return 0;
+}
+
+/* Returns -1 to proceed to focus, or >= 0 as process exit code. */
+static int handle_zoom_before_focus(const char *sock_path, const char *pane_id,
+                                    const CliOptions *opts, char **argv,
+                                    char *req, size_t req_cap,
+                                    char *resp, size_t resp_cap) {
+    if (strcmp(opts->zoom_mode, "disable") != 0 && strcmp(opts->zoom_mode, "unzoom") != 0) {
+        return -1;
+    }
+
+    size_t pos = 0;
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"3\",\"method\":\"pane.layout\",\"params\":{") ||
+        !append_pane_id_field(req, req_cap, &pos, pane_id) ||
+        !append_raw(req, req_cap, &pos, "}}\n")) {
+        fprintf(stderr, "herdr-nav: failed to encode pane.layout request\n");
+        return 1;
+    }
+    if (!sock_rpc(sock_path, req, resp, resp_cap)) {
+        exec_sh_fallback(argv, "socket RPC failed for pane.layout");
+    }
+
+    ParseResult layout_pr;
+    if (parse_herdr_json(resp, NULL, &layout_pr) && !layout_pr.has_error &&
+        layout_pr.has_zoomed && layout_pr.zoomed) {
+        if (strcmp(opts->zoom_mode, "disable") == 0) {
+            if (opts->focus_only) {
+                printf("{\"result\":{\"type\":\"pane_focus_direction\",\"focus\":{\"changed\":false,\"reason\":\"zoomed\"}}}\n");
+            }
+            return 0;
+        }
+        /* zoom_mode == "unzoom" */
+        pos = 0;
+        if (append_raw(req, req_cap, &pos, "{\"id\":\"4\",\"method\":\"pane.zoom\",\"params\":{\"mode\":\"off\",") &&
+            append_pane_id_field(req, req_cap, &pos, pane_id) &&
+            append_raw(req, req_cap, &pos, "}}\n")) {
+            if (!sock_rpc(sock_path, req, resp, resp_cap)) {
+                exec_sh_fallback(argv, "socket RPC failed for pane.zoom");
+            }
+        }
+    }
+    /* On older Herdr servers where pane.layout returns an error, safely fall back to preserve */
+    return -1;
+}
+
+static int focus_neighbor(const char *sock_path, const char *pane_id,
+                          const CliOptions *opts, char **argv,
+                          char *req, size_t req_cap,
+                          char *resp, size_t resp_cap) {
+    size_t pos = 0;
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"5\",\"method\":\"pane.focus_direction\",\"params\":{\"direction\":") ||
+        !append_json_string(req, req_cap, &pos, opts->direction) ||
+        !append_raw(req, req_cap, &pos, ",") ||
+        !append_pane_id_field(req, req_cap, &pos, pane_id) ||
+        !append_raw(req, req_cap, &pos, "}}\n")) {
+        fprintf(stderr, "herdr-nav: failed to encode pane.focus_direction request\n");
+        return 1;
+    }
+
+    if (!sock_rpc(sock_path, req, resp, resp_cap)) {
+        exec_sh_fallback(argv, "socket RPC failed for pane.focus_direction");
+    }
+
+    ParseResult focus_pr;
+    if (!parse_herdr_json(resp, NULL, &focus_pr) || focus_pr.has_error) {
+        fprintf(stderr, "herdr-nav: pane.focus_direction error: %s\n", resp);
+        return 1;
+    }
+
+    if (opts->focus_only) {
+        printf("%s\n", resp);
+    }
+    return 0;
+}
+
+/* ---------- Main ---------- */
+
+int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+
+    CliOptions opts;
+    int parse_rc = parse_cli_args(argc, argv, &opts);
+    if (parse_rc >= 0) {
+        return parse_rc;
+    }
+
     const char *pane_id = getenv("HERDR_PANE_ID");
     if (pane_id == NULL || pane_id[0] == '\0') {
         pane_id = getenv("HERDR_ACTIVE_PANE_ID");
@@ -683,125 +847,20 @@ int main(int argc, char **argv) {
     static char req[MAX_REQ_BYTES];
     static char resp[MAX_RESP_BYTES];
 
-    /* Step 1: Process detection (unless --focus-only) */
-    if (!focus_only) {
-        size_t pos = 0;
-        if (!append_raw(req, sizeof(req), &pos, "{\"id\":\"1\",\"method\":\"pane.process_info\",\"params\":{") ||
-            !append_pane_id_field(req, sizeof(req), &pos, pane_id) ||
-            !append_raw(req, sizeof(req), &pos, "}}\n")) {
-            fprintf(stderr, "herdr-nav: failed to encode pane.process_info request\n");
-            return 1;
-        }
-
-        if (!sock_rpc(sock_path, req, resp, sizeof(resp))) {
-            exec_sh_fallback(argv, "socket RPC failed for pane.process_info");
-        }
-
-        Matcher matcher;
-        if (!matcher_init(&matcher)) {
-            fprintf(stderr, "herdr-nav: failed to compile built-in regex\n");
-            return 1;
-        }
-        ParseResult pr;
-        bool parsed = parse_herdr_json(resp, &matcher, &pr);
-        matcher_free(&matcher);
-
-        if (!parsed) {
-            exec_sh_fallback(argv, "failed to parse pane.process_info JSON");
-        }
-        if (pr.has_error) {
-            fprintf(stderr, "herdr-nav: pane.process_info error: %s\n", resp);
-            return 1;
-        }
-
-        if (pr.process_matched) {
-            const char *target_pane = pane_id;
-            if (target_pane == NULL && pr.has_resolved_pane_id) {
-                target_pane = pr.resolved_pane_id;
-            }
-            if (target_pane == NULL || target_pane[0] == '\0') {
-                fprintf(stderr, "herdr-nav: cannot forward key without resolved pane_id\n");
-                return 1;
-            }
-
-            pos = 0;
-            if (!append_raw(req, sizeof(req), &pos, "{\"id\":\"2\",\"method\":\"pane.send_keys\",\"params\":{\"pane_id\":") ||
-                !append_json_string(req, sizeof(req), &pos, target_pane) ||
-                !append_raw(req, sizeof(req), &pos, ",\"keys\":[") ||
-                !append_json_string(req, sizeof(req), &pos, key) ||
-                !append_raw(req, sizeof(req), &pos, "]}}\n")) {
-                fprintf(stderr, "herdr-nav: failed to encode pane.send_keys request\n");
-                return 1;
-            }
-
-            if (!sock_rpc(sock_path, req, resp, sizeof(resp))) {
-                exec_sh_fallback(argv, "socket RPC failed for pane.send_keys");
-            }
-            ParseResult send_pr;
-            if (!parse_herdr_json(resp, NULL, &send_pr) || send_pr.has_error) {
-                fprintf(stderr, "herdr-nav: pane.send_keys error: %s\n", resp);
-                return 1;
-            }
-            return 0;
+    if (!opts.focus_only) {
+        int rc = detect_and_forward_key(sock_path, pane_id, opts.key, argv,
+                                        req, sizeof(req), resp, sizeof(resp));
+        if (rc >= 0) {
+            return rc;
         }
     }
 
-    /* Step 2: Optional Zoom Handling (disable / unzoom) */
-    if (strcmp(zoom_mode, "disable") == 0 || strcmp(zoom_mode, "unzoom") == 0) {
-        size_t pos = 0;
-        if (!append_raw(req, sizeof(req), &pos, "{\"id\":\"3\",\"method\":\"pane.layout\",\"params\":{") ||
-            !append_pane_id_field(req, sizeof(req), &pos, pane_id) ||
-            !append_raw(req, sizeof(req), &pos, "}}\n")) {
-            fprintf(stderr, "herdr-nav: failed to encode pane.layout request\n");
-            return 1;
-        }
-        if (!sock_rpc(sock_path, req, resp, sizeof(resp))) {
-            exec_sh_fallback(argv, "socket RPC failed for pane.layout");
-        }
-        ParseResult layout_pr;
-        if (parse_herdr_json(resp, NULL, &layout_pr) && !layout_pr.has_error && layout_pr.has_zoomed && layout_pr.zoomed) {
-            if (strcmp(zoom_mode, "disable") == 0) {
-                if (focus_only) {
-                    printf("{\"result\":{\"type\":\"pane_focus_direction\",\"focus\":{\"changed\":false,\"reason\":\"zoomed\"}}}\n");
-                }
-                return 0;
-            }
-            /* zoom_mode == "unzoom" */
-            pos = 0;
-            if (append_raw(req, sizeof(req), &pos, "{\"id\":\"4\",\"method\":\"pane.zoom\",\"params\":{\"mode\":\"off\",") &&
-                append_pane_id_field(req, sizeof(req), &pos, pane_id) &&
-                append_raw(req, sizeof(req), &pos, "}}\n")) {
-                if (!sock_rpc(sock_path, req, resp, sizeof(resp))) {
-                    exec_sh_fallback(argv, "socket RPC failed for pane.zoom");
-                }
-            }
-        }
-        /* On older Herdr servers where pane.layout returns an error, safely fall back to preserve */
+    int zoom_rc = handle_zoom_before_focus(sock_path, pane_id, &opts, argv,
+                                           req, sizeof(req), resp, sizeof(resp));
+    if (zoom_rc >= 0) {
+        return zoom_rc;
     }
 
-    /* Step 3: Focus neighboring pane */
-    size_t pos = 0;
-    if (!append_raw(req, sizeof(req), &pos, "{\"id\":\"5\",\"method\":\"pane.focus_direction\",\"params\":{\"direction\":") ||
-        !append_json_string(req, sizeof(req), &pos, direction) ||
-        !append_raw(req, sizeof(req), &pos, ",") ||
-        !append_pane_id_field(req, sizeof(req), &pos, pane_id) ||
-        !append_raw(req, sizeof(req), &pos, "}}\n")) {
-        fprintf(stderr, "herdr-nav: failed to encode pane.focus_direction request\n");
-        return 1;
-    }
-
-    if (!sock_rpc(sock_path, req, resp, sizeof(resp))) {
-        exec_sh_fallback(argv, "socket RPC failed for pane.focus_direction");
-    }
-
-    ParseResult focus_pr;
-    if (!parse_herdr_json(resp, NULL, &focus_pr) || focus_pr.has_error) {
-        fprintf(stderr, "herdr-nav: pane.focus_direction error: %s\n", resp);
-        return 1;
-    }
-
-    if (focus_only) {
-        printf("%s\n", resp);
-    }
-    return 0;
+    return focus_neighbor(sock_path, pane_id, &opts, argv,
+                          req, sizeof(req), resp, sizeof(resp));
 }
