@@ -5,10 +5,11 @@ HERDR_NAV_VERSION="0.1.0"
 FOCUS_ONLY=0
 KEY_OVERRIDE=""
 ZOOM_MODE="${HERDR_NAV_ZOOM_BEHAVIOR:-preserve}"
+AT_EDGE="${HERDR_NAV_AT_EDGE:-stop}"
 DIRECTION=""
 
 usage() {
-  printf 'Usage: herdr-nav [--focus-only] [--key <key>] [--zoom <preserve|disable|unzoom>] <left|down|up|right>\n'
+  printf 'Usage: herdr-nav [--focus-only] [--key <key>] [--zoom <preserve|disable|unzoom>] [--at-edge <stop|wrap>] <left|down|up|right>\n'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -39,6 +40,14 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       ZOOM_MODE="$2"
+      shift 2
+      ;;
+    --at-edge)
+      if [ "$#" -lt 2 ]; then
+        printf 'herdr-nav: --at-edge requires a value\n' >&2
+        exit 2
+      fi
+      AT_EDGE="$2"
       shift 2
       ;;
     -*)
@@ -76,6 +85,23 @@ case "$ZOOM_MODE" in
     ;;
 esac
 
+case "$AT_EDGE" in
+  stop|wrap) ;;
+  *)
+    printf 'herdr-nav: invalid at-edge mode: %s\n' "$AT_EDGE" >&2
+    exit 2
+    ;;
+esac
+
+opposite_dir() {
+  case "$1" in
+    left)  printf 'right' ;;
+    right) printf 'left' ;;
+    up)    printf 'down' ;;
+    down)  printf 'up' ;;
+  esac
+}
+
 KEY="${KEY_OVERRIDE:-$DEFAULT_KEY}"
 
 # Stale HERDR_BIN_PATH guard (handles `herdr update` deleted binary inode)
@@ -103,6 +129,7 @@ fi
 # Strict character-level POSIX/BSD awk JSON path parser.
 # Mode "process": prints "MATCH <pane_id>" or "NOMATCH <pane_id>"
 # Mode "zoom":    prints "ZOOMED" or "UNZOOMED"
+# Mode "focus":   prints "<changed 1|0> <reason> <focused_pane_id>"
 parse_json_awk() {
   HERDR_NAV_AWK_PASS_RE="$2" awk -v mode="$1" '
   BEGIN {
@@ -112,6 +139,9 @@ parse_json_awk() {
     matched = 0
     resolved_pane = ""
     zoomed = 0
+    focus_changed = 0
+    focus_reason = "-"
+    focus_pane = ""
     buf = ""
   }
   {
@@ -238,6 +268,9 @@ parse_json_awk() {
           if (path[5] == "name") test_candidate(val, 0)
           else if (path[5] == "argv0") test_candidate(val, 1)
         }
+      } else if (mode == "focus" && depth == 3 && path[1] == "result" && path[2] == "focus") {
+        if (path[3] == "reason" && val != "") focus_reason = val
+        else if (path[3] == "focused_pane_id") focus_pane = val
       }
       return
     }
@@ -245,6 +278,8 @@ parse_json_awk() {
       pos += 4
       if (mode == "zoom" && is_zoom_path()) {
         zoomed = 1
+      } else if (mode == "focus" && depth == 3 && path[1] == "result" && path[2] == "focus" && path[3] == "changed") {
+        focus_changed = 1
       }
       return
     }
@@ -271,6 +306,9 @@ parse_json_awk() {
       printf "%s %s\n", (matched ? "MATCH" : "NOMATCH"), resolved_pane
     } else if (mode == "zoom") {
       printf "%s\n", (zoomed ? "ZOOMED" : "UNZOOMED")
+    } else if (mode == "focus") {
+      gsub(/[ \t\r\n]+/, "_", focus_reason)
+      printf "%d %s %s\n", focus_changed, focus_reason, focus_pane
     }
   }
   '
@@ -326,17 +364,66 @@ if [ "$ZOOM_MODE" = "disable" ] || [ "$ZOOM_MODE" = "unzoom" ]; then
   fi
 fi
 
-# Step 3: Focus neighboring pane
+# Step 3: Focus neighboring pane (with optional at_edge=wrap)
+run_pane_focus() {
+  _dir="$1"
+  _pid="$2"
+  if [ -n "$_pid" ]; then
+    "$HERDR_BIN" pane focus --direction "$_dir" --pane "$_pid"
+  else
+    "$HERDR_BIN" pane focus --direction "$_dir" --current
+  fi
+}
+
+if [ "$AT_EDGE" = "stop" ]; then
+  if [ "$FOCUS_ONLY" -eq 1 ]; then
+    if [ -n "$PANE_ID" ]; then
+      exec "$HERDR_BIN" pane focus --direction "$DIRECTION" --pane "$PANE_ID"
+    else
+      exec "$HERDR_BIN" pane focus --direction "$DIRECTION" --current
+    fi
+  else
+    run_pane_focus "$DIRECTION" "$PANE_ID" >/dev/null
+  fi
+  exit 0
+fi
+
+focus_out=$(run_pane_focus "$DIRECTION" "$PANE_ID")
+f_info=$(printf '%s\n' "$focus_out" | parse_json_awk "focus" "")
+f_changed=${f_info%% *}
+f_rest=${f_info#* }
+f_reason=${f_rest%% *}
+
+if [ "$f_changed" = "0" ] && [ "$f_reason" = "no_neighbor" ]; then
+  opp=$(opposite_dir "$DIRECTION")
+  cur_id="$PANE_ID"
+  last_ok=""
+  steps=0
+  while [ "$steps" -lt 32 ]; do
+    w_out=$(run_pane_focus "$opp" "$cur_id" 2>/dev/null || true)
+    [ -n "$w_out" ] || break
+    w_info=$(printf '%s\n' "$w_out" | parse_json_awk "focus" "")
+    w_changed=${w_info%% *}
+    w_rest=${w_info#* }
+    w_pane=${w_rest#* }
+    if [ "$w_pane" = "$w_rest" ]; then
+      w_pane=""
+    fi
+    if [ "$w_changed" != "1" ]; then
+      break
+    fi
+    last_ok="$w_out"
+    if [ -z "$w_pane" ] || [ "$w_pane" = "$cur_id" ]; then
+      break
+    fi
+    cur_id="$w_pane"
+    steps=$((steps + 1))
+  done
+  if [ -n "$last_ok" ]; then
+    focus_out="$last_ok"
+  fi
+fi
+
 if [ "$FOCUS_ONLY" -eq 1 ]; then
-  if [ -n "$PANE_ID" ]; then
-    exec "$HERDR_BIN" pane focus --direction "$DIRECTION" --pane "$PANE_ID"
-  else
-    exec "$HERDR_BIN" pane focus --direction "$DIRECTION" --current
-  fi
-else
-  if [ -n "$PANE_ID" ]; then
-    "$HERDR_BIN" pane focus --direction "$DIRECTION" --pane "$PANE_ID" >/dev/null
-  else
-    "$HERDR_BIN" pane focus --direction "$DIRECTION" --current >/dev/null
-  fi
+  printf '%s\n' "$focus_out"
 fi

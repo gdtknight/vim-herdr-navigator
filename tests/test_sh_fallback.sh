@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-unset HERDR_ENV HERDR_PANE_ID HERDR_ACTIVE_PANE_ID HERDR_SOCKET_PATH HERDR_BIN_PATH HERDR_NAV_PASSTHROUGH_RE HERDR_NAV_ZOOM_BEHAVIOR
+unset HERDR_ENV HERDR_PANE_ID HERDR_ACTIVE_PANE_ID HERDR_SOCKET_PATH HERDR_BIN_PATH HERDR_NAV_PASSTHROUGH_RE HERDR_NAV_ZOOM_BEHAVIOR HERDR_NAV_AT_EDGE
 
 TMPDIR_TEST=$(mktemp -d)
 trap 'rm -rf "$TMPDIR_TEST"' EXIT
@@ -43,6 +43,30 @@ if [ "$1" = "pane" ] && [ "$2" = "zoom" ]; then
   exit 0
 fi
 if [ "$1" = "pane" ] && [ "$2" = "focus" ]; then
+  if [ "${MOCK_WRAP_STALL:-0}" = "1" ]; then
+    dir_arg="$4"
+    if [ "$dir_arg" = "left" ]; then
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":false,"reason":"no_neighbor","focused_pane_id":"w1:p1"}}}\n'
+    else
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true,"focused_pane_id":"w1:p1"}}}\n'
+    fi
+    exit 0
+  fi
+  if [ "${MOCK_WRAP_SIM:-0}" = "1" ]; then
+    # 3-pane horizontal strip: w1:p1 <-> w1:p2 <-> w1:p3
+    dir_arg="$4"
+    pane_arg="$6"
+    if [ "$dir_arg" = "left" ] && [ "$pane_arg" = "w1:p1" ]; then
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":false,"reason":"no_neighbor","focused_pane_id":"w1:p1"}}}\n'
+    elif [ "$dir_arg" = "right" ] && [ "$pane_arg" = "w1:p1" ]; then
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true,"focused_pane_id":"w1:p2"}}}\n'
+    elif [ "$dir_arg" = "right" ] && [ "$pane_arg" = "w1:p2" ]; then
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true,"focused_pane_id":"w1:p3"}}}\n'
+    else
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":false,"reason":"no_neighbor","focused_pane_id":"w1:p3"}}}\n'
+    fi
+    exit 0
+  fi
   printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true,"focused_pane_id":"w1:p2"}}}\n'
   exit 0
 fi
@@ -218,4 +242,34 @@ HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
 grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "zoom --off failure should still proceed to pane focus"
 pass "ENVIRON regex backslash preservation and zoom --off failure tolerance"
 
-printf '[OK] All 12 POSIX sh fallback router tests passed.\n'
+# 13. --at-edge wrap traverses opposite direction to far edge on no_neighbor
+reset_log
+out=$(
+  MOCK_LOG="$LOG_FILE" MOCK_WRAP_SIM=1 \
+  HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --at-edge wrap left
+)
+grep -Fq "pane focus --direction right --pane w1:p1" "$LOG_FILE" || fail "wrap should step right from w1:p1"
+grep -Fq "pane focus --direction right --pane w1:p2" "$LOG_FILE" || fail "wrap should step right from w1:p2"
+case "$out" in
+  *'"changed":true'*'"focused_pane_id":"w1:p3"'*) ;;
+  *) fail "unexpected wrap focus JSON output: $out" ;;
+esac
+pass "--at-edge wrap steps opposite direction to far edge pane"
+
+# 14. --at-edge wrap stops early when focused_pane_id does not advance
+reset_log
+out=$(
+  MOCK_LOG="$LOG_FILE" MOCK_WRAP_STALL=1 \
+  HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --at-edge wrap left
+)
+call_count=$(wc -l < "$LOG_FILE" | tr -d ' ')
+[ "$call_count" = "2" ] || fail "expected 2 focus calls on non-advancing wrap, got $call_count"
+case "$out" in
+  *'"changed":true'*) ;;
+  *) fail "expected changed=true on wrap stall early exit: $out" ;;
+esac
+pass "--at-edge wrap exits early when focused_pane_id is unchanged"
+
+printf '[OK] All 14 POSIX sh fallback router tests passed.\n'

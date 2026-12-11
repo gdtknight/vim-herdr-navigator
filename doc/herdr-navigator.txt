@@ -78,7 +78,19 @@ keybinding snippets for `~/.config/herdr/config.toml`.
 Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
 
     no_mappings                 (boolean, default: false)
-        Disable default `<C-h/j/k/l>` mappings.
+        Disable default directional mappings.
+
+    keymaps                     (table, default: { left = "<C-h>", down = "<C-j>",
+                                 up = "<C-k>", right = "<C-l>" })
+        Custom directional keymaps. Set any direction to `false` or `""` to
+        disable it individually. Reflected automatically in
+        `:HerdrNavigatorConfig`.
+
+    at_edge                     ("stop" | "wrap", default: "stop")
+        Behavior when hitting the outermost pane/split edge:
+        - "stop": Stop at the outer boundary.
+        - "wrap": Wrap around to the opposite edge pane (via `pane.focus`) or
+                  opposite internal split.
 
     terminal_mode               (boolean, default: false)
         Enable `<C-h/j/k/l>` mappings in `:terminal` mode. Automatically
@@ -119,6 +131,8 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
 
 Classic Vim globals (`g:herdr_navigator_*`):
     `g:herdr_navigator_no_mappings`        (default: 0)
+    `g:herdr_navigator_keymaps`            (default: <C-h/j/k/l> dict)
+    `g:herdr_navigator_at_edge`            (default: 'stop'; 'stop'|'wrap')
     `g:herdr_navigator_terminal_mode`      (default: 0)
     `g:herdr_navigator_save_on_switch`     (default: 'none'; 0/1/2 accepted)
     `g:herdr_navigator_zoom_behavior`      (default: 'preserve')
@@ -133,6 +147,9 @@ Classic Vim globals (`g:herdr_navigator_*`):
 
 HERDR_NAV_ZOOM_BEHAVIOR
     `preserve` (default) | `disable` | `unzoom` for non-Vim Herdr panes.
+
+HERDR_NAV_AT_EDGE
+    `stop` (default) | `wrap` for outermost edge behavior in non-Vim panes.
 
 HERDR_NAV_PASSTHROUGH_RE
     Extended regular expression (case-insensitive) of additional TUI process

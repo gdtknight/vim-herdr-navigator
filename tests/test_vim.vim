@@ -62,6 +62,73 @@ let s:snippet = herdr_navigator#config_snippet()
 call s:assert(stridx(s:snippet, 'type = "plugin_action"') >= 0, 'config_snippet should include plugin_action')
 call s:assert(stridx(s:snippet, 'vim-herdr-navigator.left') >= 0, 'config_snippet should include directional actions')
 
+" 6. Custom g:herdr_navigator_keymaps + unsafe notation guard + config_snippet sync
+let g:herdr_navigator_keymaps = {'left': '<A-h>', 'down': '<A-j>', 'up': '<A-k>', 'right': ''}
+let g:herdr_navigator_at_edge = 'wrap'
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<A-h>', 'n')), 'custom <A-h> mapping should be registered')
+let s:custom_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:custom_snip, 'key = "alt+h"') >= 0, 'custom snippet should include alt+h')
+call s:assert(stridx(s:custom_snip, '--key alt+h --at-edge wrap left') >= 0, 'custom snippet should pass --key and --at-edge')
+call s:assert(stridx(s:custom_snip, ' right') < 0, 'disabled right direction should be omitted')
+
+" Unsafe key notation must fall back to default <C-h> without executing injected command
+let g:herdr_navigator_keymaps = {'left': '<C-h>|echo bad'}
+call herdr_navigator#apply_default_mappings()
+call s:assert(stridx(herdr_navigator#config_snippet(), 'type = "plugin_action"') >= 0, 'unsafe key notation must fall back to default')
+
+" Unmodified arrow key (<Left>) and hyphen key (<C-->, <C-S-->) support
+let g:herdr_navigator_keymaps = {'left': '<Left>', 'down': '<C-->', 'up': '<C-S-->', 'right': 0}
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<Left>', 'n')), 'unmodified <Left> key should be registered')
+let s:hyphen_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:hyphen_snip, 'key = "left"') >= 0, '<Left> must map to left')
+call s:assert(stridx(s:hyphen_snip, 'key = "ctrl+-"') >= 0, '<C--> must map to ctrl+-')
+call s:assert(stridx(s:hyphen_snip, 'key = "ctrl+shift+-"') >= 0, '<C-S--> must map to ctrl+shift+-')
+
+" TOML/shell unsafe keys (<C-\>, ;) must emit WARNING instead of broken TOML/shell
+let g:herdr_navigator_keymaps = {'left': '<C-\>', 'down': '<C-S-\>', 'up': ';', 'right': '?'}
+let s:unsafe_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:unsafe_snip, 'key = "ctrl+\"') < 0, '<C-\> must not emit invalid TOML backslash')
+call s:assert(stridx(s:unsafe_snip, '--key ;') < 0, '; must not emit unquoted shell command separator')
+call s:assert(stridx(s:unsafe_snip, "WARNING: '<C-\\>' (left)") >= 0, '<C-\> must emit warning comment')
+call s:assert(stridx(s:unsafe_snip, "WARNING: ';' (up)") >= 0, '; must emit warning comment')
+
+" Punctuation modifier keys (<A-,>, <C-=>) and named keys (<A-Tab>, <F2>) must be accepted
+let g:herdr_navigator_keymaps = {'left': '<A-,>', 'down': '<C-=>', 'up': '<A-Tab>', 'right': '<F2>'}
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<A-,>', 'n')), '<A-,> mapping should be registered')
+call s:assert(!empty(maparg('<C-=>', 'n')), '<C-=> mapping should be registered')
+call s:assert(!empty(maparg('<A-Tab>', 'n')), '<A-Tab> mapping should be registered')
+call s:assert(!empty(maparg('<F2>', 'n')), '<F2> mapping should be registered')
+let s:ext_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:ext_snip, 'key = "alt+,"') >= 0, '<A-,> must map to alt+,')
+call s:assert(stridx(s:ext_snip, 'key = "ctrl+="') >= 0, '<C-=> must map to ctrl+=')
+call s:assert(stridx(s:ext_snip, 'key = "alt+tab"') >= 0, '<A-Tab> must map to alt+tab')
+call s:assert(stridx(s:ext_snip, 'key = "f2"') >= 0, '<F2> must map to f2')
+
+" Map-argument keywords (<silent>, <Leader>) must be rejected by safe key notation guard
+let g:herdr_navigator_keymaps = {'left': '<silent>', 'down': '<Leader>', 'up': '<C-k>', 'right': '<C-l>'}
+let s:guard_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:guard_snip, 'type = "plugin_action"') >= 0, 'map-argument pseudo-keys must fall back to defaults')
+unlet g:herdr_navigator_keymaps
+
+" 7. Internal split wrap with g:herdr_navigator_at_edge = 'wrap'
+let $HERDR_PANE_ID = ''
+let $TMUX = ''
+let g:herdr_navigator_at_edge = 'wrap'
+only
+vsplit
+vsplit
+999wincmd h
+let s:w_left = win_getid()
+999wincmd l
+let s:w_right = win_getid()
+call win_gotoid(s:w_left)
+call herdr_navigator#navigate('left', 1)
+call s:assert(win_getid() == s:w_right, 'at_edge=wrap should wrap leftmost split to rightmost split')
+only
+
 if !empty(s:errors)
   call writefile(s:errors, '/dev/stderr')
   cquit 1
