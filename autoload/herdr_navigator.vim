@@ -135,8 +135,15 @@ endfunction
 
 function! s:save_hidden_buf(bufnr, orig_buf) abort
   let l:orig_hidden = &hidden
+  let l:orig_bufhidden = getbufvar(a:orig_buf, '&bufhidden')
+  let l:has_wfb = exists('+winfixbuf')
+  let l:orig_wfb = l:has_wfb ? &l:winfixbuf : 0
   try
     set hidden
+    call setbufvar(a:orig_buf, '&bufhidden', 'hide')
+    if l:has_wfb
+      let &l:winfixbuf = 0
+    endif
     noautocmd execute 'silent! keepalt keepjumps buffer ' . a:bufnr
     if bufnr('%') == a:bufnr
       silent! update
@@ -144,6 +151,12 @@ function! s:save_hidden_buf(bufnr, orig_buf) abort
   finally
     if bufexists(a:orig_buf) && bufnr('%') != a:orig_buf
       noautocmd execute 'silent! keepalt keepjumps buffer ' . a:orig_buf
+    endif
+    if bufexists(a:orig_buf)
+      call setbufvar(a:orig_buf, '&bufhidden', l:orig_bufhidden)
+    endif
+    if l:has_wfb
+      let &l:winfixbuf = l:orig_wfb
     endif
     let &hidden = l:orig_hidden
   endtry
@@ -478,13 +491,23 @@ function! s:run_router_or_cli(ctx) abort
   call s:run_herdr_cli(a:ctx)
 endfunction
 
+function! s:dict_get_dict(d, key) abort
+  if type(a:d) != v:t_dict
+    return {}
+  endif
+  let l:val = get(a:d, a:key, {})
+  return type(l:val) == v:t_dict ? l:val : {}
+endfunction
+
 function! s:handle_focus_resp(ctx, resp) abort
   if s:has_rpc_error(a:resp)
     call s:record_error('socket_focus_err', 'pane.focus_direction server error')
     call s:finish_nav(a:ctx, 0)
     return
   endif
-  let l:changed = get(get(get(a:resp, 'result', {}), 'focus', {}), 'changed', v:false) is# v:true
+  let l:res = s:dict_get_dict(a:resp, 'result')
+  let l:focus = s:dict_get_dict(l:res, 'focus')
+  let l:changed = get(l:focus, 'changed', v:false) is# v:true
   call s:finish_nav(a:ctx, l:changed)
 endfunction
 
@@ -507,7 +530,9 @@ function! s:handle_layout_resp(sock, ctx, resp) abort
     call s:do_socket_focus(a:sock, a:ctx)
     return
   endif
-  let l:zoomed = get(get(get(a:resp, 'result', {}), 'layout', {}), 'zoomed', v:false) is# v:true
+  let l:res = s:dict_get_dict(a:resp, 'result')
+  let l:layout = s:dict_get_dict(l:res, 'layout')
+  let l:zoomed = get(l:layout, 'zoomed', v:false) is# v:true
   if !l:zoomed
     call s:do_socket_focus(a:sock, a:ctx)
     return

@@ -517,6 +517,77 @@ call writefile([string(win_getid() == s:before_win)], '{win_check}')
             srv.stop()
 
 
+def test_08_vim_null_result_and_bufhidden_wipe_safety() -> None:
+    # 8a. result: null must NOT raise E1531 or deadlock s:in_flight
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "null_res.sock"
+
+        def h_null(req):
+            return {"id": req["id"], "result": None}
+
+        srv = MockHerdrServer(sock, h_null)
+        srv.start()
+        try:
+            marker = Path(td) / "in_flight.txt"
+            script = f"""
+let g:herdr_navigator_zoom_behavior = 'preserve'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert marker.read_text(encoding="utf-8").strip() == "0", "in_flight must clear on result:null"
+        finally:
+            srv.stop()
+
+    # 8b. save_on_switch='wall' preserves active bufhidden=wipe buffer while saving hidden file
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "wipe.sock"
+        hidden_file = Path(td) / "hidden.txt"
+        hidden_file.write_text("orig\n", encoding="utf-8")
+
+        def h_ok(req):
+            return {
+                "id": req["id"],
+                "result": {"type": "pane_focus_direction", "focus": {"changed": True}},
+            }
+
+        srv = MockHerdrServer(sock, h_ok)
+        srv.start()
+        try:
+            check_file = Path(td) / "wipe_check.txt"
+            script = f"""
+set hidden
+let g:herdr_navigator_zoom_behavior = 'preserve'
+let g:herdr_navigator_save_on_switch = 'wall'
+edit {hidden_file}
+call setline(1, 'saved-from-hidden')
+enew
+setlocal buftype=nofile bufhidden=wipe
+let s:scratch_buf = bufnr('%')
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(bufexists(s:scratch_buf)), string(bufnr('%') == s:scratch_buf), &bufhidden], '{check_file}')
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert hidden_file.read_text(encoding="utf-8").strip() == "saved-from-hidden"
+            lines = check_file.read_text(encoding="utf-8").strip().splitlines()
+            assert lines == ["1", "1", "wipe"], lines
+            print("[PASS] vim-socket: result:null avoids E1531 and wall preserves bufhidden=wipe buffer")
+        finally:
+            srv.stop()
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -537,7 +608,8 @@ def main() -> None:
     test_05_vim_tier3_cli_zoom_disable_and_unzoom()
     test_06_vim_socket_immediate_close_recovers_cleanly()
     test_07_vim_wall_saves_hidden_and_other_tab_buffers()
-    print("[OK] All 7 Classic Vim socket integration tests passed.")
+    test_08_vim_null_result_and_bufhidden_wipe_safety()
+    print("[OK] All 8 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":
