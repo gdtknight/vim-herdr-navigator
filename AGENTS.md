@@ -88,12 +88,16 @@ vim-herdr-navigator/
 | :--- | :--- |
 | `make build` | `native/herdr_nav.c` 컴파일 → `bin/herdr-nav` (`cc` 실패 시 `bin/herdr-nav.sh` 자동 복사) |
 | `make build-sh` | `bin/herdr-nav.sh`를 `bin/herdr-nav`로 설치 (POSIX `sh` 폴백 강제 검증용) |
-| `make lint` | `sh -n` 문법 검사 및 `shellcheck` 점검 |
+| `make check-version` | `VERSION` SSOT와 `herdr-plugin.toml`·C99·POSIX `sh`·선택적 `TAG` 일치 검증 |
+| `make lint` | `sh -n` 문법 검사 및 `shellcheck` 점검 (`REQUIRE_SHELLCHECK=1` 시 미설치 실패 처리) |
 | `make test` | 전체 자동화 테스트 (`test_scaffold.sh`, `test_c_router.py`, `test_sh_fallback.sh`, `test_nvim.lua`, `test_vim.vim`, `test_vim_socket.py`) |
+| `make test-asan` | `-fsanitize=address,undefined` 빌드 후 C99 라우터 테스트 실행 및 기본 빌드 복원 |
+| `make test-sh-mode` | `make build-sh` 강제 폴백 모드에서 전체 에디터·`sh` 테스트 실행 및 기본 빌드 복원 |
 | `make test-e2e` | 격리 임시 `HOME`/소켓 기반 실제 `herdr` + `nvim` E2E 검증 (`herdr` 설치 환경) |
 | `make clean` | `bin/herdr-nav` 등 빌드 산출물 삭제 |
 
-- **CI (`.github/workflows/ci.yml`)**: `ubuntu-latest`, `macos-latest` 매트릭스에서 `make build` → `make lint` → `make test` 수행.
+- **CI (`.github/workflows/ci.yml`)**: `ubuntu-latest`(Neovim `stable`, `v0.10.0`)·`macos-latest`(Neovim `stable`) 매트릭스 + `REQUIRE_SHELLCHECK=1` + `make test-sh-mode`, 별도 `asan-ubsan` Job 및 `luacheck` Job 수행.
+- **릴리스 (`.github/workflows/release.yml`)**: `v*.*.*` 태그 푸시 시 `TAG`·`VERSION` 일치 검증 및 전체 게이트 통과 후 소스 아카이브·`SHA256SUMS.txt` 자동 발행.
 
 ---
 

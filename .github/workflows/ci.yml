@@ -10,23 +10,71 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        include:
+          - os: ubuntu-latest
+            nvim_version: stable
+          - os: ubuntu-latest
+            nvim_version: v0.10.0
+          - os: macos-latest
+            nvim_version: stable
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Neovim (${{ matrix.nvim_version }})
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.nvim_version }}
+
+      - name: Ensure shellcheck is installed
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            if [ "${RUNNER_OS}" = "Linux" ]; then
+              sudo apt-get update && sudo apt-get install -y shellcheck
+            elif [ "${RUNNER_OS}" = "macOS" ]; then
+              brew install shellcheck
+            fi
+          fi
+          shellcheck --version
+
+      - name: Verify VERSION SSOT consistency
+        run: make check-version
+
+      - name: Build native router
+        run: make build
+
+      - name: Lint shell scripts (strict shellcheck)
+        run: REQUIRE_SHELLCHECK=1 make lint
+
+      - name: Run test suite (native C99 router)
+        run: make test
+
+      - name: Run test suite (forced POSIX sh fallback router)
+        run: make test-sh-mode
+
+  asan-ubsan:
+    strategy:
+      fail-fast: false
+      matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Neovim
-        uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: stable
+      - name: Run C99 router tests under ASan + UBSan
+        run: make test-asan
 
-      - name: Build native router (with fallback verification)
-        run: make build
+  lua-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Lint shell scripts
-        run: make lint
+      - name: Install luacheck
+        run: sudo apt-get update && sudo apt-get install -y lua-check
 
-      - name: Run test suite
-        run: make test
+      - name: Run luacheck
+        run: luacheck lua/ tests/test_nvim.lua
