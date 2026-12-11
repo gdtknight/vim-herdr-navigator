@@ -85,6 +85,14 @@ function M.save_buffers(mode)
   end
 end
 
+local function maybe_restore_terminal(ctx, orig_win)
+  if ctx.from_terminal and vim.api.nvim_win_is_valid(orig_win) and vim.api.nvim_get_current_win() == orig_win then
+    if vim.bo[vim.api.nvim_win_get_buf(orig_win)].buftype == "terminal" then
+      pcall(vim.cmd, "startinsert")
+    end
+  end
+end
+
 function M.navigate(dir, ctx)
   local wincmd_char = WINCMD_MAP[dir]
   if not wincmd_char then
@@ -96,6 +104,11 @@ function M.navigate(dir, ctx)
   local orig_win = vim.api.nvim_get_current_win()
 
   if cfg.disable_in_floating_window and M.is_floating(orig_win) then
+    if ctx.from_terminal then
+      vim.schedule(function()
+        maybe_restore_terminal(ctx, orig_win)
+      end)
+    end
     return false
   end
 
@@ -121,11 +134,7 @@ function M.navigate(dir, ctx)
         end
         return
       end
-      if ctx.from_terminal and vim.api.nvim_win_is_valid(orig_win) and vim.api.nvim_get_current_win() == orig_win then
-        if vim.bo[vim.api.nvim_win_get_buf(orig_win)].buftype == "terminal" then
-          pcall(vim.cmd, "startinsert")
-        end
-      end
+      maybe_restore_terminal(ctx, orig_win)
     end)
   end)
 
@@ -134,8 +143,9 @@ end
 
 function M.expr_map(dir, raw_key, opts)
   opts = opts or {}
-  if M.should_passthrough(0) then
-    return raw_key
+  local fallback_key = type(raw_key) == "string" and raw_key or ""
+  if not WINCMD_MAP[dir] or M.should_passthrough(0) then
+    return fallback_key
   end
   if opts.from_terminal then
     return "<C-\\><C-n><Cmd>lua require('herdr_navigator').navigate('"

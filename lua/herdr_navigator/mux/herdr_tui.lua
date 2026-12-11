@@ -3,6 +3,7 @@ local config = require("herdr_navigator.config")
 local M = {}
 
 local MAX_RESP_BYTES = 65536
+local CLI_TIMEOUT_MS = 3000
 local state = {
   in_flight = false,
   last_error = nil,
@@ -105,64 +106,79 @@ function M.socket_rpc(sock_path, req_table, timeout_ms, on_done)
     end)
   end
 
-  timer:start(timeout_ms, 0, function()
-    finish(nil, "socket timeout (" .. tostring(timeout_ms) .. "ms)")
+  local ok_timer, timer_err = pcall(function()
+    timer:start(timeout_ms, 0, function()
+      finish(nil, "socket timeout (" .. tostring(timeout_ms) .. "ms)")
+    end)
   end)
+  if not ok_timer then
+    finish(nil, "socket timer start failed: " .. tostring(timer_err))
+    return
+  end
 
-  pipe:connect(sock_path, function(conn_err)
-    if finished or pipe:is_closing() then
-      return
-    end
-    if conn_err then
-      finish(nil, "socket connect failed: " .. tostring(conn_err))
-      return
-    end
-
-    pipe:read_start(function(read_err, data)
-      if read_err then
-        finish(nil, "socket read failed: " .. tostring(read_err))
+  local ok_conn, conn_start_err = pcall(function()
+    pipe:connect(sock_path, function(conn_err)
+      if finished or pipe:is_closing() then
         return
       end
-      if data then
-        total_bytes = total_bytes + #data
-        if total_bytes > MAX_RESP_BYTES then
-          finish(nil, "socket response exceeded 64KB limit")
+      if conn_err then
+        finish(nil, "socket connect failed: " .. tostring(conn_err))
+        return
+      end
+
+      pipe:read_start(function(read_err, data)
+        if read_err then
+          finish(nil, "socket read failed: " .. tostring(read_err))
           return
         end
-        chunks[#chunks + 1] = data
-        local nl = data:find("\n", 1, true)
-        if nl then
+        if data then
+          total_bytes = total_bytes + #data
+          if total_bytes > MAX_RESP_BYTES then
+            finish(nil, "socket response exceeded 64KB limit")
+            return
+          end
+          chunks[#chunks + 1] = data
+          local nl = data:find("\n", 1, true)
+          if nl then
+            local full = table.concat(chunks)
+            local line = full:match("^([^\n]+)")
+            local ok_dec, decoded = pcall(vim.json.decode, line or "")
+            if not ok_dec or type(decoded) ~= "table" then
+              finish(nil, "invalid JSON response from herdr socket")
+              return
+            end
+            finish(decoded, nil)
+          end
+        else
           local full = table.concat(chunks)
-          local line = full:match("^([^\n]+)")
-          local ok_dec, decoded = pcall(vim.json.decode, line or "")
+          if full == "" then
+            finish(nil, "socket closed before response")
+            return
+          end
+          local line = full:match("^([^\n]+)") or full
+          local ok_dec, decoded = pcall(vim.json.decode, line)
           if not ok_dec or type(decoded) ~= "table" then
-            finish(nil, "invalid JSON response from herdr socket")
+            finish(nil, "invalid JSON response at EOF")
             return
           end
           finish(decoded, nil)
         end
-      else
-        local full = table.concat(chunks)
-        if full == "" then
-          finish(nil, "socket closed before response")
-          return
-        end
-        local line = full:match("^([^\n]+)") or full
-        local ok_dec, decoded = pcall(vim.json.decode, line)
-        if not ok_dec or type(decoded) ~= "table" then
-          finish(nil, "invalid JSON response at EOF")
-          return
-        end
-        finish(decoded, nil)
-      end
-    end)
+      end)
 
-    pipe:write(encoded .. "\n", function(write_err)
-      if write_err then
-        finish(nil, "socket write failed: " .. tostring(write_err))
-      end
+      pipe:write(encoded .. "\n", function(write_err)
+        if write_err then
+          finish(nil, "socket write failed: " .. tostring(write_err))
+        end
+      end)
     end)
   end)
+  if not ok_conn then
+    finish(nil, "socket connect init failed: " .. tostring(conn_start_err))
+  end
+end
+
+local function has_rpc_error(resp)
+  return type(resp) == "table" and resp.error ~= nil and resp.error ~= vim.NIL
 end
 
 local function parse_focus_changed(stdout)
@@ -192,7 +208,7 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
     local ok_sys, sys_err = pcall(
       vim.system,
       { herdr_bin, "pane", "focus", "--direction", dir, "--pane", pane_id },
-      { text = true },
+      { text = true, timeout = CLI_TIMEOUT_MS },
       function(res)
         if res.code ~= 0 then
           local err_msg = (res.stderr and res.stderr ~= "") and vim.trim(res.stderr) or ("exit " .. tostring(res.code))
@@ -215,39 +231,49 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
     return
   end
 
-  local ok_lay = pcall(vim.system, { herdr_bin, "pane", "layout", "--pane", pane_id }, { text = true }, function(lres)
-    if lres.code ~= 0 then
-      -- Older Herdr without pane layout: safely fall back to preserve
-      vim.schedule(do_focus)
-      return
-    end
-    local ok_dec, decoded = pcall(vim.json.decode, (lres.stdout or ""):match("^([^\n]+)") or "")
-    local zoomed = ok_dec
-      and type(decoded) == "table"
-      and type(decoded.result) == "table"
-      and type(decoded.result.layout) == "table"
-      and decoded.result.layout.zoomed == true
-
-    if not zoomed then
-      vim.schedule(do_focus)
-      return
-    end
-
-    if cfg.zoom_behavior == "disable" then
-      complete({ ok = true, changed = false, reason = "zoomed" })
-      return
-    end
-
-    -- zoom_behavior == "unzoom"
-    vim.schedule(function()
-      local ok_z = pcall(vim.system, { herdr_bin, "pane", "zoom", "--pane", pane_id, "--off" }, { text = true }, function()
+  local ok_lay = pcall(
+    vim.system,
+    { herdr_bin, "pane", "layout", "--pane", pane_id },
+    { text = true, timeout = CLI_TIMEOUT_MS },
+    function(lres)
+      if lres.code ~= 0 then
+        -- Older Herdr without pane layout: safely fall back to preserve
         vim.schedule(do_focus)
-      end)
-      if not ok_z then
-        do_focus()
+        return
       end
-    end)
-  end)
+      local ok_dec, decoded = pcall(vim.json.decode, (lres.stdout or ""):match("^([^\n]+)") or "")
+      local zoomed = ok_dec
+        and type(decoded) == "table"
+        and type(decoded.result) == "table"
+        and type(decoded.result.layout) == "table"
+        and decoded.result.layout.zoomed == true
+
+      if not zoomed then
+        vim.schedule(do_focus)
+        return
+      end
+
+      if cfg.zoom_behavior == "disable" then
+        complete({ ok = true, changed = false, reason = "zoomed" })
+        return
+      end
+
+      -- zoom_behavior == "unzoom"
+      vim.schedule(function()
+        local ok_z = pcall(
+          vim.system,
+          { herdr_bin, "pane", "zoom", "--pane", pane_id, "--off" },
+          { text = true, timeout = CLI_TIMEOUT_MS },
+          function()
+            vim.schedule(do_focus)
+          end
+        )
+        if not ok_z then
+          do_focus()
+        end
+      end)
+    end
+  )
   if not ok_lay then
     do_focus()
   end
@@ -259,7 +285,7 @@ local function run_router_or_cli_fallback(dir, pane_id, cfg, complete)
     local ok_sys = pcall(
       vim.system,
       { router_bin, "--focus-only", "--zoom", cfg.zoom_behavior, dir },
-      { text = true },
+      { text = true, timeout = CLI_TIMEOUT_MS },
       function(res)
         if res.code == 0 then
           local changed = parse_focus_changed(res.stdout)
@@ -280,6 +306,11 @@ end
 
 function M.navigate(dir, cfg, on_done)
   if state.in_flight then
+    if on_done then
+      vim.schedule(function()
+        on_done({ ok = false, changed = false, reason = "in_flight" })
+      end)
+    end
     return false
   end
   state.in_flight = true
@@ -317,7 +348,7 @@ function M.navigate(dir, cfg, on_done)
         run_router_or_cli_fallback(dir, pane_id, cfg, complete)
         return
       end
-      if resp.error then
+      if has_rpc_error(resp) then
         record_error(cfg, "socket_focus_err", "pane.focus_direction error: " .. vim.json.encode(resp.error))
         complete({ ok = false, changed = false, reason = "server_error" })
         return
@@ -344,7 +375,7 @@ function M.navigate(dir, cfg, on_done)
       run_router_or_cli_fallback(dir, pane_id, cfg, complete)
       return
     end
-    if resp.error then
+    if has_rpc_error(resp) then
       -- Older Herdr servers without pane.layout safely fall back to preserve
       do_socket_focus()
       return

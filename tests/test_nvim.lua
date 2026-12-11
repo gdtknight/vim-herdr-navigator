@@ -250,7 +250,34 @@ assert_eq(
   "<C-\\><C-n><Cmd>lua require('herdr_navigator').navigate('right', { from_terminal = true })<CR>",
   "expr_map must include terminal exit sequence when from_terminal=true"
 )
-pass("public expr_map() helper preserves passthrough for custom keys")
+assert_eq(init.expr_map("left') + error('inj", "<C-h>"), "<C-h>", "invalid dir must fall back to raw_key")
+assert_eq(init.expr_map(nil, nil), "", "nil dir and nil raw_key must safely return empty string")
+pass("public expr_map() helper preserves passthrough and rejects invalid dir")
+
+-- 6e. config.lua global bridge + NaN/Inf/boolean validation + warn_once debounce
+reset_state()
+local cfg_warns = 0
+local orig_cfg_notify = vim.notify
+vim.notify = function() cfg_warns = cfg_warns + 1 end
+vim.g.herdr_navigator_socket_timeout_ms = 250
+vim.g.herdr_navigator_notify_once = 0
+local gcfg = config.get()
+assert_eq(gcfg.socket_timeout_ms, 250, "g:herdr_navigator_socket_timeout_ms must bridge to config")
+assert_eq(gcfg.notify_once, false, "g:herdr_navigator_notify_once=0 must bridge to false")
+vim.g.herdr_navigator_socket_timeout_ms = nil
+vim.g.herdr_navigator_notify_once = nil
+local bad_cfg = config.apply({
+  no_mappings = true,
+  tmux_fallback = "false",
+  socket_timeout_ms = 0 / 0,
+})
+assert_eq(bad_cfg.tmux_fallback, true, "non-boolean tmux_fallback must fall back to default")
+assert_eq(bad_cfg.socket_timeout_ms, 100, "NaN socket_timeout_ms must fall back to default")
+local inf_cfg = config.apply({ no_mappings = true, socket_timeout_ms = math.huge })
+assert_eq(inf_cfg.socket_timeout_ms, 100, "math.huge socket_timeout_ms must fall back to default")
+assert_true(cfg_warns == 2, "identical validation warnings must be debounced once per key")
+vim.notify = orig_cfg_notify
+pass("config validation guards NaN/Inf/booleans and debounces warnings")
 
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
