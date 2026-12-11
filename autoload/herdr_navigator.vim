@@ -94,7 +94,7 @@ function! herdr_navigator#should_passthrough() abort
 endfunction
 
 function! herdr_navigator#expr_map(dir, raw_key, from_term) abort
-  if herdr_navigator#should_passthrough()
+  if !has_key(s:wincmd_map, a:dir) || herdr_navigator#should_passthrough()
     return a:raw_key
   endif
   if a:from_term
@@ -133,6 +133,22 @@ function! s:is_saveable_buf(bufnr) abort
   return !empty(bufname(a:bufnr))
 endfunction
 
+function! s:save_hidden_buf(bufnr, orig_buf) abort
+  let l:orig_hidden = &hidden
+  try
+    set hidden
+    noautocmd execute 'silent! keepalt keepjumps buffer ' . a:bufnr
+    if bufnr('%') == a:bufnr
+      silent! update
+    endif
+  finally
+    if bufexists(a:orig_buf) && bufnr('%') != a:orig_buf
+      noautocmd execute 'silent! keepalt keepjumps buffer ' . a:orig_buf
+    endif
+    let &hidden = l:orig_hidden
+  endtry
+endfunction
+
 function! s:save_buffers(mode) abort
   if a:mode ==# 'none'
     return
@@ -146,19 +162,29 @@ function! s:save_buffers(mode) abort
   if a:mode ==# 'wall'
     let l:cur_win = win_getid()
     let l:cur_buf = bufnr('%')
+    if s:is_saveable_buf(l:cur_buf)
+      silent! update
+    endif
     for l:info in getbufinfo({'bufloaded': 1})
-      if s:is_saveable_buf(l:info.bufnr)
-        if l:info.bufnr == l:cur_buf
+      if l:info.bufnr == l:cur_buf || !s:is_saveable_buf(l:info.bufnr)
+        continue
+      endif
+      let l:wids = win_findbuf(l:info.bufnr)
+      if !empty(l:wids)
+        noautocmd call win_gotoid(l:wids[0])
+        if bufnr('%') == l:info.bufnr
           silent! update
-        else
-          let l:wid = bufwinid(l:info.bufnr)
-          if l:wid != -1 && win_gotoid(l:wid)
-            silent! update
-          endif
         endif
+      else
+        if win_id2tabwin(l:cur_win) != [0, 0]
+          noautocmd call win_gotoid(l:cur_win)
+        endif
+        call s:save_hidden_buf(l:info.bufnr, l:cur_buf)
       endif
     endfor
-    call win_gotoid(l:cur_win)
+    if win_id2tabwin(l:cur_win) != [0, 0]
+      noautocmd call win_gotoid(l:cur_win)
+    endif
   endif
 endfunction
 
@@ -236,6 +262,16 @@ function! s:parse_layout_zoomed(text) abort
   return 0
 endfunction
 
+function! s:has_rpc_error(resp) abort
+  return type(a:resp) == v:t_dict && has_key(a:resp, 'error') && a:resp.error isnot# v:null
+endfunction
+
+function! s:maybe_restore_term(ctx) abort
+  if a:ctx.from_term && win_getid() == a:ctx.orig_win && &buftype ==# 'terminal'
+    call feedkeys('i', 'n')
+  endif
+endfunction
+
 function! s:finish_nav(ctx, changed) abort
   if a:ctx.done
     return
@@ -251,9 +287,7 @@ function! s:finish_nav(ctx, changed) abort
     return
   endif
 
-  if a:ctx.from_term && win_getid() == a:ctx.orig_win && &buftype ==# 'terminal'
-    call feedkeys('i', 'n')
-  endif
+  call s:maybe_restore_term(a:ctx)
 endfunction
 
 " Tier 1: Direct Unix Socket RPC via ch_open('unix:...', {'mode': 'nl'})
@@ -275,10 +309,15 @@ function! s:handle_rpc_msg(st, ch, msg, on_result, on_fail) abort
   silent! call ch_close(a:ch)
   try
     let l:decoded = json_decode(a:msg)
-    call a:on_result(l:decoded)
   catch
     call a:on_fail('invalid JSON response')
+    return
   endtry
+  if type(l:decoded) != v:t_dict
+    call a:on_fail('non-object JSON response')
+    return
+  endif
+  call a:on_result(l:decoded)
 endfunction
 
 function! s:handle_rpc_close(st, ch, on_fail) abort
@@ -440,7 +479,7 @@ function! s:run_router_or_cli(ctx) abort
 endfunction
 
 function! s:handle_focus_resp(ctx, resp) abort
-  if has_key(a:resp, 'error')
+  if s:has_rpc_error(a:resp)
     call s:record_error('socket_focus_err', 'pane.focus_direction server error')
     call s:finish_nav(a:ctx, 0)
     return
@@ -464,7 +503,7 @@ function! s:do_socket_focus(sock, ctx) abort
 endfunction
 
 function! s:handle_layout_resp(sock, ctx, resp) abort
-  if has_key(a:resp, 'error')
+  if s:has_rpc_error(a:resp)
     call s:do_socket_focus(a:sock, a:ctx)
     return
   endif
@@ -492,6 +531,7 @@ endfunction
 
 function! s:herdr_navigate(ctx) abort
   if s:in_flight
+    call s:maybe_restore_term(a:ctx)
     return
   endif
   let s:in_flight = 1
@@ -520,26 +560,29 @@ function! s:herdr_navigate(ctx) abort
         \ )
 endfunction
 
-function! s:tmux_navigate(dir) abort
+function! s:handle_tmux_exit(ctx, status) abort
+  if a:status != 0
+    call s:maybe_restore_term(a:ctx)
+  endif
+endfunction
+
+function! s:tmux_navigate(ctx) abort
   let l:save_mode = s:opt_save_on_switch()
   if l:save_mode !=# 'none'
     call s:save_buffers(l:save_mode)
   endif
-  let l:cmd = 'TmuxNavigate' . s:tmux_cmd_suffix[a:dir]
+  let l:cmd = 'TmuxNavigate' . s:tmux_cmd_suffix[a:ctx.dir]
   if exists(':' . l:cmd) == 2
     silent! execute l:cmd
     return
   endif
   let l:tmux_bin = exepath('tmux')
   if empty(l:tmux_bin)
+    call s:maybe_restore_term(a:ctx)
     return
   endif
-  let l:argv = [l:tmux_bin, 'select-pane', s:tmux_select_flag[a:dir]]
-  if has('job')
-    call job_start(l:argv)
-  else
-    call system(join(map(copy(l:argv), 'shellescape(v:val)'), ' '))
-  endif
+  let l:argv = [l:tmux_bin, 'select-pane', s:tmux_select_flag[a:ctx.dir]]
+  call s:run_cli_cmd(l:argv, {out, status -> s:handle_tmux_exit(a:ctx, status)})
 endfunction
 
 function! herdr_navigator#navigate(dir, ...) abort
@@ -556,28 +599,58 @@ function! herdr_navigator#navigate(dir, ...) abort
     return 1
   endif
 
+  let l:ctx = {
+        \ 'dir': a:dir,
+        \ 'pane_id': $HERDR_PANE_ID,
+        \ 'zoom': s:opt_zoom_behavior(),
+        \ 'from_term': l:from_term,
+        \ 'orig_win': l:orig_win,
+        \ 'done': 0,
+        \ }
   let l:backend = herdr_navigator#resolve_backend()
   if l:backend ==# 'herdr_tui'
-    let l:ctx = {
-          \ 'dir': a:dir,
-          \ 'pane_id': $HERDR_PANE_ID,
-          \ 'zoom': s:opt_zoom_behavior(),
-          \ 'from_term': l:from_term,
-          \ 'orig_win': l:orig_win,
-          \ 'done': 0,
-          \ }
     call s:herdr_navigate(l:ctx)
   elseif l:backend ==# 'tmux'
-    call s:tmux_navigate(a:dir)
-  elseif l:from_term && win_getid() == l:orig_win && &buftype ==# 'terminal'
-    call feedkeys('i', 'n')
+    call s:tmux_navigate(l:ctx)
+  else
+    call s:maybe_restore_term(l:ctx)
   endif
   return 1
 endfunction
 
+function! herdr_navigator#config_snippet() abort
+  let l:lines = [
+        \ '# Option 1 (Recommended): herdr plugin link + plugin_action',
+        \ '# Run once:',
+        \ '#   herdr plugin link ' . s:plugin_root,
+        \ '# Then add to ~/.config/herdr/config.toml:',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+h"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.left"',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+j"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.down"',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+k"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.up"',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+l"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.right"',
+        \ '',
+        \ '# Option 2 (Alternative): direct shell binding without `herdr plugin link`',
+        \ '# command = "' . s:plugin_root . '/bin/herdr-nav left" (with type = "shell")',
+        \ ]
+  return join(l:lines, "\n")
+endfunction
+
 function! herdr_navigator#print_config() abort
-  echo '# Option 1 (Recommended): herdr plugin link + plugin_action'
-  echo '#   herdr plugin link ' . s:plugin_root
-  echo '# Add [[keys.command]] with type = "plugin_action", command = "vim-herdr-navigator.<left|down|up|right>"'
-  echo '# Option 2 (Alternative): type = "shell", command = "' . s:plugin_root . '/bin/herdr-nav <dir>"'
+  echo herdr_navigator#config_snippet()
 endfunction

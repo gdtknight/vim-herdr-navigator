@@ -462,6 +462,61 @@ call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
             t.join(timeout=2)
 
 
+def test_07_vim_wall_saves_hidden_and_other_tab_buffers() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "herdr.sock"
+        hidden_file = Path(td) / "hidden.txt"
+        tab_file = Path(td) / "other_tab.txt"
+        cur_file = Path(td) / "current.txt"
+        hidden_file.write_text("hidden-orig\n", encoding="utf-8")
+        tab_file.write_text("tab-orig\n", encoding="utf-8")
+        cur_file.write_text("cur-orig\n", encoding="utf-8")
+
+        def h(req):
+            if req["method"] == "pane.focus_direction":
+                # Also verify `"error": null` is treated as success, not error
+                return {
+                    "id": req["id"],
+                    "error": None,
+                    "result": {"type": "pane_focus_direction", "focus": {"changed": True}},
+                }
+            return {"id": req["id"], "result": {"type": "ok"}}
+
+        srv = MockHerdrServer(sock, h)
+        srv.start()
+        try:
+            win_check = Path(td) / "win_check.txt"
+            script = f"""
+set hidden
+let g:herdr_navigator_zoom_behavior = 'preserve'
+let g:herdr_navigator_save_on_switch = 'wall'
+edit {hidden_file}
+call setline(1, 'hidden-saved')
+enew
+edit {tab_file}
+call setline(1, 'tab-saved')
+tabnew {cur_file}
+call setline(1, 'cur-saved')
+let s:before_win = win_getid()
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(win_getid() == s:before_win)], '{win_check}')
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert hidden_file.read_text(encoding="utf-8").strip() == "hidden-saved"
+            assert tab_file.read_text(encoding="utf-8").strip() == "tab-saved"
+            assert cur_file.read_text(encoding="utf-8").strip() == "cur-saved"
+            assert win_check.read_text(encoding="utf-8").strip() == "1", "original window must be restored"
+            print("[PASS] vim-socket: save_on_switch='wall' saves hidden + other-tab buffers and accepts error:null")
+        finally:
+            srv.stop()
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -481,7 +536,8 @@ def main() -> None:
     test_04_vim_socket_hang_timeout_recovers_in_flight()
     test_05_vim_tier3_cli_zoom_disable_and_unzoom()
     test_06_vim_socket_immediate_close_recovers_cleanly()
-    print("[OK] All 6 Classic Vim socket integration tests passed.")
+    test_07_vim_wall_saves_hidden_and_other_tab_buffers()
+    print("[OK] All 7 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":
