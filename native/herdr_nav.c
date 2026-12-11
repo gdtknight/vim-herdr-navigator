@@ -215,7 +215,7 @@ typedef struct {
     bool has_zoomed;
     bool zoomed;
     bool focus_changed;
-    char focus_reason[64];
+    char focus_reason[MAX_STR_TOKEN];
     char focus_source_pane_id[MAX_STR_TOKEN];
     int pane_count;
     LayoutPane panes[MAX_LAYOUT_PANES];
