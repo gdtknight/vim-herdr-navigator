@@ -32,8 +32,21 @@ Architecture highlights:
 Neovim (lazy.nvim): >lua
     {
       "gdtknight/vim-herdr-navigator",
+      event = "VeryLazy",
       build = "make",
       opts = {},
+    }
+<
+When declaring custom `keys` in `lazy.nvim`, use `expr_map()` with
+`expr = true, remap = false` to preserve `ignore_filetypes`/`ignore_buftypes`
+passthrough: >lua
+    {
+      "<C-h>",
+      function()
+        return require("herdr_navigator").expr_map("left", "<C-h>")
+      end,
+      expr = true,
+      remap = false,
     }
 <
 Classic Vim (vim-plug): >vim
@@ -113,6 +126,7 @@ Classic Vim globals (`g:herdr_navigator_*`):
     `g:herdr_navigator_ignore_buftypes`    (default: [])
     `g:herdr_navigator_tmux_fallback`      (default: 1)
     `g:herdr_navigator_mux_priority`       (default: 'herdr_first')
+    `g:herdr_navigator_socket_timeout_ms`  (default: 200)
 
 ==============================================================================
 5. ENVIRONMENT VARIABLES                                 *herdr-navigator-env*

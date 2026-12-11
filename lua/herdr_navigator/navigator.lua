@@ -132,6 +132,19 @@ function M.navigate(dir, ctx)
   return true
 end
 
+function M.expr_map(dir, raw_key, opts)
+  opts = opts or {}
+  if M.should_passthrough(0) then
+    return raw_key
+  end
+  if opts.from_terminal then
+    return "<C-\\><C-n><Cmd>lua require('herdr_navigator').navigate('"
+      .. dir
+      .. "', { from_terminal = true })<CR>"
+  end
+  return "<Cmd>lua require('herdr_navigator').navigate('" .. dir .. "')<CR>"
+end
+
 function M.register_mappings(cfg, only_unmapped)
   cfg = cfg or config.get()
   if cfg.no_mappings then
@@ -142,10 +155,7 @@ function M.register_mappings(cfg, only_unmapped)
     local skip_n = only_unmapped and vim.fn.maparg(item.lhs, "n") ~= ""
     if not skip_n then
       vim.keymap.set("n", item.lhs, function()
-        if M.should_passthrough(0) then
-          return item.lhs
-        end
-        return "<Cmd>lua require('herdr_navigator').navigate('" .. item.dir .. "')<CR>"
+        return M.expr_map(item.dir, item.lhs)
       end, { expr = true, remap = false, silent = true, desc = item.desc })
     end
 
@@ -153,12 +163,7 @@ function M.register_mappings(cfg, only_unmapped)
       local skip_t = only_unmapped and vim.fn.maparg(item.lhs, "t") ~= ""
       if not skip_t then
         vim.keymap.set("t", item.lhs, function()
-          if M.should_passthrough(0) then
-            return item.lhs
-          end
-          return "<C-\\><C-n><Cmd>lua require('herdr_navigator').navigate('"
-            .. item.dir
-            .. "', { from_terminal = true })<CR>"
+          return M.expr_map(item.dir, item.lhs, { from_terminal = true })
         end, { expr = true, remap = false, silent = true, desc = item.desc })
       end
     end

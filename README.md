@@ -38,21 +38,27 @@
 ```lua
 {
   "gdtknight/vim-herdr-navigator",
+  event = "VeryLazy",
   build = "make",
   opts = {
     -- 기본값으로 바로 동작. 필요 시 아래 옵션 조정
     -- zoom_behavior = "preserve", -- "preserve" | "disable" | "unzoom"
     -- save_on_switch = "none",    -- "none" | "update" | "wall"
   },
-  -- LazyVim 등 기본 <C-h/j/k/l> 매핑이 있는 배포판에서는 keys 병행 또는 opts 지정 권장
-  keys = {
-    { "<C-h>", "<cmd>HerdrNavigateLeft<cr>",  desc = "Navigate left (vim/herdr)" },
-    { "<C-j>", "<cmd>HerdrNavigateDown<cr>",  desc = "Navigate down (vim/herdr)" },
-    { "<C-k>", "<cmd>HerdrNavigateUp<cr>",    desc = "Navigate up (vim/herdr)" },
-    { "<C-l>", "<cmd>HerdrNavigateRight<cr>", desc = "Navigate right (vim/herdr)" },
-  },
 }
 ```
+
+> 참고: `event = "VeryLazy"` + `opts = {}` 조합은 LazyVim 기본 `<C-h/j/k/l>` 매핑을 자동 회수하면서 `ignore_filetypes`/`ignore_buftypes` 원키 패스스루(`expr = true`)를 그대로 유지.  
+> `keys`로 지연 로딩 또는 커스텀 키를 직접 선언할 때는 `<cmd>HerdrNavigate*<cr>` 대신 `expr_map()`을 사용해야 패스스루가 유지됨:
+>
+> ```lua
+> keys = {
+>   { "<C-h>", function() return require("herdr_navigator").expr_map("left", "<C-h>") end,  expr = true, remap = false, desc = "Navigate left (vim/herdr)" },
+>   { "<C-j>", function() return require("herdr_navigator").expr_map("down", "<C-j>") end,  expr = true, remap = false, desc = "Navigate down (vim/herdr)" },
+>   { "<C-k>", function() return require("herdr_navigator").expr_map("up", "<C-k>") end,    expr = true, remap = false, desc = "Navigate up (vim/herdr)" },
+>   { "<C-l>", function() return require("herdr_navigator").expr_map("right", "<C-l>") end, expr = true, remap = false, desc = "Navigate right (vim/herdr)" },
+> },
+> ```
 
 > 참고: 기존 `nvim-tmux-navigation` 등 `<C-h/j/k/l>`을 바인딩하는 플러그인과 동시 활성화 시 매핑이 충돌할 수 있음. `vim-herdr-navigator`는 `$TMUX` 폴백을 내장하므로 기존 플러그인을 비활성화하거나 `no_mappings`로 분리 권장.
 
@@ -141,6 +147,7 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 - `g:herdr_navigator_ignore_buftypes` (`[]`)
 - `g:herdr_navigator_tmux_fallback` (`1`)
 - `g:herdr_navigator_mux_priority` (`'herdr_first'`)
+- `g:herdr_navigator_socket_timeout_ms` (`200`)
 
 ### Herdr 라우터 환경변수
 
