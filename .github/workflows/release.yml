@@ -7,32 +7,40 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Neovim
-        uses: rhysd/action-setup-vim@v1
+        uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1
         with:
           neovim: true
           version: stable
 
-      - name: Ensure shellcheck is installed
+      - name: Ensure shellcheck and luacheck are installed
         run: |
+          sudo apt-get update
           if ! command -v shellcheck >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y shellcheck
+            sudo apt-get install -y shellcheck
           fi
+          sudo apt-get install -y lua-check
 
-      - name: Verify release version matches tag and SSOT
+      - name: Verify release tag format and version SSOT
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if ! printf '%s\n' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              printf 'Invalid release tag format: %s\n' "${GITHUB_REF_NAME}" >&2
+              exit 1
+            fi
             TAG="${GITHUB_REF_NAME}" make check-version
           else
             make check-version
@@ -42,12 +50,33 @@ jobs:
         run: |
           make build
           REQUIRE_SHELLCHECK=1 make lint
+          luacheck lua/ tests/test_nvim.lua
           make test
           make test-asan
           make test-sh-mode
 
+  publish:
+    needs: verify
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Re-verify strict SemVer tag and version SSOT
+        run: |
+          if ! printf '%s\n' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            printf 'Invalid release tag format: %s\n' "${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          TAG="${GITHUB_REF_NAME}" make check-version
+
       - name: Package source archive and checksums
-        if: github.ref_type == 'tag'
         run: |
           TAG="${GITHUB_REF_NAME}"
           ARCHIVE="vim-herdr-navigator-${TAG}.tar.gz"
@@ -56,7 +85,6 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

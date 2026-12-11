@@ -96,8 +96,8 @@ vim-herdr-navigator/
 | `make test-e2e` | 격리 임시 `HOME`/소켓 기반 실제 `herdr` + `nvim` E2E 검증 (`herdr` 설치 환경) |
 | `make clean` | `bin/herdr-nav` 등 빌드 산출물 삭제 |
 
-- **CI (`.github/workflows/ci.yml`)**: `ubuntu-latest`(Neovim `stable`, `v0.10.0`)·`macos-latest`(Neovim `stable`) 매트릭스 + `REQUIRE_SHELLCHECK=1` + `make test-sh-mode`, 별도 `asan-ubsan` Job 및 `luacheck` Job 수행.
-- **릴리스 (`.github/workflows/release.yml`)**: `v*.*.*` 태그 푸시 시 `TAG`·`VERSION` 일치 검증 및 전체 게이트 통과 후 소스 아카이브·`SHA256SUMS.txt` 자동 발행.
+- **CI (`.github/workflows/ci.yml`)**: `ubuntu-latest`(Neovim `stable`, `v0.10.0`)·`macos-latest`(Neovim `stable`) 매트릭스 + `REQUIRE_SHELLCHECK=1` + `make test-sh-mode`, 별도 `asan-ubsan` Job 및 `lua-lint` Job 수행.
+- **릴리스 (`.github/workflows/release.yml`)**: `v*.*.*` 태그 푸시 시 엄격 SemVer 검증(`^v[0-9]+\.[0-9]+\.[0-9]+$`)·`verify`(`contents: read`, `luacheck` 포함) 게이트 통과 후 `publish`(`contents: write`) 잡에서 소스 아카이브·`SHA256SUMS.txt` 자동 발행.
 
 ---
 
