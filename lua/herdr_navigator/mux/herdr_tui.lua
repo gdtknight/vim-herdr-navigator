@@ -233,7 +233,9 @@ local function run_router_or_cli_fallback(dir, pane_id, cfg, complete)
           complete({ ok = true, changed = changed })
           return
         end
-        run_herdr_cli_fallback(dir, pane_id, cfg, complete)
+        vim.schedule(function()
+          run_herdr_cli_fallback(dir, pane_id, cfg, complete)
+        end)
       end
     )
     return

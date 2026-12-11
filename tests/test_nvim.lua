@@ -35,6 +35,9 @@ local function clear_env()
   vim.env.HERDR_ACTIVE_PANE_ID = nil
   vim.env.HERDR_SOCKET_PATH = nil
   vim.env.HERDR_BIN_PATH = nil
+  vim.env.HERDR_PLUGIN_ROOT = nil
+  vim.env.HERDR_NAV_PASSTHROUGH_RE = nil
+  vim.env.HERDR_NAV_ZOOM_BEHAVIOR = nil
   vim.env.TMUX = nil
 end
 
@@ -406,35 +409,85 @@ else
   reset_state()
   local t2_dir = vim.fn.tempname()
   vim.fn.mkdir(t2_dir, "p")
-  local t2_doc = t2_dir .. "/tier2.txt"
-  local t2_log = t2_dir .. "/herdr.log"
-  local t2_bin = t2_dir .. "/herdr"
-  vim.fn.writefile({ "before" }, t2_doc)
-  vim.fn.writefile({
-    "#!/bin/sh",
-    string.format('printf "%%s\\n" "$*" >> "%s"', t2_log),
-    'printf \'{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true}}}\\n\'',
-  }, t2_bin)
-  vim.fn.setfperm(t2_bin, "rwxr-xr-x")
+  local ok_t2, err_t2 = pcall(function()
+    local t2_doc = t2_dir .. "/tier2.txt"
+    local t2_log = t2_dir .. "/herdr.log"
+    local t2_bin = t2_dir .. "/herdr"
+    vim.fn.writefile({ "before" }, t2_doc)
+    vim.fn.writefile({
+      "#!/bin/sh",
+      string.format('printf "%%s\\n" "$*" >> "%s"', t2_log),
+      'printf \'{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true}}}\\n\'',
+    }, t2_bin)
+    vim.fn.setfperm(t2_bin, "rwxr-xr-x")
 
-  vim.cmd("edit " .. vim.fn.fnameescape(t2_doc))
-  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "saved-via-tier2" })
-  vim.env.HERDR_PANE_ID = "w1:p1"
-  vim.env.HERDR_SOCKET_PATH = t2_dir .. "/missing.sock"
-  vim.env.HERDR_BIN_PATH = t2_bin
-  init.setup({ no_mappings = true, zoom_behavior = "preserve", save_on_switch = "update" })
-  navigator.navigate("right")
-  assert_true(
-    vim.wait(2000, function()
-      return not herdr_tui.is_in_flight() and not vim.bo.modified
-    end, 10),
-    "Tier 2 bin/herdr-nav fallback should complete and save modified buffer"
-  )
-  local t2_calls = vim.fn.readfile(t2_log)
-  assert_true(#t2_calls >= 1 and t2_calls[1]:find("pane focus", 1, true) ~= nil, "mock herdr should receive focus")
-  assert_eq(vim.fn.readfile(t2_doc)[1], "saved-via-tier2", "Tier 2 changed=true should save file")
+    vim.cmd("edit " .. vim.fn.fnameescape(t2_doc))
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "saved-via-tier2" })
+    vim.env.HERDR_PANE_ID = "w1:p1"
+    vim.env.HERDR_SOCKET_PATH = t2_dir .. "/missing.sock"
+    vim.env.HERDR_BIN_PATH = t2_bin
+    init.setup({ no_mappings = true, zoom_behavior = "preserve", save_on_switch = "update" })
+    navigator.navigate("right")
+    assert_true(
+      vim.wait(2000, function()
+        return not herdr_tui.is_in_flight() and not vim.bo.modified
+      end, 10),
+      "Tier 2 bin/herdr-nav fallback should complete and save modified buffer"
+    )
+    local t2_calls = vim.fn.readfile(t2_log)
+    assert_eq(#t2_calls, 1, "mock herdr should be called exactly once")
+    assert_eq(t2_calls[1], "pane focus --direction right --pane w1:p1", "exact focus args required")
+    assert_eq(vim.fn.readfile(t2_doc)[1], "saved-via-tier2", "Tier 2 changed=true should save file")
+  end)
+  clear_env()
   vim.fn.delete(t2_dir, "rf")
+  if not ok_t2 then
+    error(err_t2, 0)
+  end
   pass("Tier 2 bin/herdr-nav --focus-only fallback + save_on_switch")
+
+  -- 7g. Tier 2 non-zero exit falls back to Tier 3 CLI without E5560 fast-event crash
+  reset_state()
+  local t3_dir = vim.fn.tempname()
+  vim.fn.mkdir(t3_dir, "p")
+  local orig_resolve_t3 = herdr_tui.resolve_router_bin
+  local ok_t3, err_t3 = pcall(function()
+    local bad_router = t3_dir .. "/bad-router"
+    local t3_log = t3_dir .. "/herdr.log"
+    local t3_bin = t3_dir .. "/herdr"
+    vim.fn.writefile({ "#!/bin/sh", "exit 1" }, bad_router)
+    vim.fn.setfperm(bad_router, "rwxr-xr-x")
+    vim.fn.writefile({
+      "#!/bin/sh",
+      string.format('printf "%%s\\n" "$*" >> "%s"', t3_log),
+      'printf \'{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true}}}\\n\'',
+    }, t3_bin)
+    vim.fn.setfperm(t3_bin, "rwxr-xr-x")
+
+    herdr_tui.resolve_router_bin = function()
+      return bad_router
+    end
+    vim.env.HERDR_PANE_ID = "w1:p1"
+    vim.env.HERDR_SOCKET_PATH = t3_dir .. "/missing.sock"
+    vim.env.HERDR_BIN_PATH = t3_bin
+    init.setup({ no_mappings = true, zoom_behavior = "preserve" })
+    local done_t3 = false
+    herdr_tui.navigate("left", config.get(), function(res)
+      assert_true(res and res.ok and res.changed, "Tier 3 fallback must succeed")
+      done_t3 = true
+    end)
+    assert_true(vim.wait(2000, function() return done_t3 end, 10), "Tier 2 -> Tier 3 fallback must settle")
+    local t3_calls = vim.fn.readfile(t3_log)
+    assert_eq(#t3_calls, 1, "Tier 3 CLI should be invoked once")
+    assert_eq(t3_calls[1], "pane focus --direction left --pane w1:p1", "Tier 3 focus args must match")
+  end)
+  herdr_tui.resolve_router_bin = orig_resolve_t3
+  clear_env()
+  vim.fn.delete(t3_dir, "rf")
+  if not ok_t3 then
+    error(err_t3, 0)
+  end
+  pass("Tier 2 failure falls back to Tier 3 CLI without E5560")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
