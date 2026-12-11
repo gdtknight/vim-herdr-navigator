@@ -69,6 +69,18 @@ function M.socket_rpc(sock_path, req_table, timeout_ms, on_done)
 
   local pipe = vim.uv.new_pipe(false)
   local timer = vim.uv.new_timer()
+  if not pipe or not timer then
+    if timer and not timer:is_closing() then
+      timer:close()
+    end
+    if pipe and not pipe:is_closing() then
+      pipe:close()
+    end
+    vim.schedule(function()
+      on_done(nil, "failed to allocate libuv handles")
+    end)
+    return
+  end
   local finished = false
   local chunks = {}
   local total_bytes = 0
@@ -98,6 +110,9 @@ function M.socket_rpc(sock_path, req_table, timeout_ms, on_done)
   end)
 
   pipe:connect(sock_path, function(conn_err)
+    if finished or pipe:is_closing() then
+      return
+    end
     if conn_err then
       finish(nil, "socket connect failed: " .. tostring(conn_err))
       return
@@ -174,16 +189,25 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
   end
 
   local function do_focus()
-    vim.system({ herdr_bin, "pane", "focus", "--direction", dir, "--pane", pane_id }, { text = true }, function(res)
-      if res.code ~= 0 then
-        local err_msg = (res.stderr and res.stderr ~= "") and vim.trim(res.stderr) or ("exit " .. tostring(res.code))
-        record_error(cfg, "cli_focus_failed", "herdr pane focus failed: " .. err_msg)
-        complete({ ok = false, changed = false, reason = "cli_error" })
-        return
+    local ok_sys, sys_err = pcall(
+      vim.system,
+      { herdr_bin, "pane", "focus", "--direction", dir, "--pane", pane_id },
+      { text = true },
+      function(res)
+        if res.code ~= 0 then
+          local err_msg = (res.stderr and res.stderr ~= "") and vim.trim(res.stderr) or ("exit " .. tostring(res.code))
+          record_error(cfg, "cli_focus_failed", "herdr pane focus failed: " .. err_msg)
+          complete({ ok = false, changed = false, reason = "cli_error" })
+          return
+        end
+        local changed = parse_focus_changed(res.stdout)
+        complete({ ok = true, changed = changed })
       end
-      local changed = parse_focus_changed(res.stdout)
-      complete({ ok = true, changed = changed })
-    end)
+    )
+    if not ok_sys then
+      record_error(cfg, "cli_spawn_failed", "herdr CLI spawn failed: " .. tostring(sys_err))
+      complete({ ok = false, changed = false, reason = "spawn_failed" })
+    end
   end
 
   if cfg.zoom_behavior == "preserve" then
@@ -191,10 +215,10 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
     return
   end
 
-  vim.system({ herdr_bin, "pane", "layout", "--pane", pane_id }, { text = true }, function(lres)
+  local ok_lay = pcall(vim.system, { herdr_bin, "pane", "layout", "--pane", pane_id }, { text = true }, function(lres)
     if lres.code ~= 0 then
       -- Older Herdr without pane layout: safely fall back to preserve
-      do_focus()
+      vim.schedule(do_focus)
       return
     end
     local ok_dec, decoded = pcall(vim.json.decode, (lres.stdout or ""):match("^([^\n]+)") or "")
@@ -205,7 +229,7 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
       and decoded.result.layout.zoomed == true
 
     if not zoomed then
-      do_focus()
+      vim.schedule(do_focus)
       return
     end
 
@@ -215,16 +239,25 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
     end
 
     -- zoom_behavior == "unzoom"
-    vim.system({ herdr_bin, "pane", "zoom", "--pane", pane_id, "--off" }, { text = true }, function()
-      do_focus()
+    vim.schedule(function()
+      local ok_z = pcall(vim.system, { herdr_bin, "pane", "zoom", "--pane", pane_id, "--off" }, { text = true }, function()
+        vim.schedule(do_focus)
+      end)
+      if not ok_z then
+        do_focus()
+      end
     end)
   end)
+  if not ok_lay then
+    do_focus()
+  end
 end
 
 local function run_router_or_cli_fallback(dir, pane_id, cfg, complete)
   local router_bin = M.resolve_router_bin()
   if router_bin then
-    vim.system(
+    local ok_sys = pcall(
+      vim.system,
       { router_bin, "--focus-only", "--zoom", cfg.zoom_behavior, dir },
       { text = true },
       function(res)
@@ -238,7 +271,9 @@ local function run_router_or_cli_fallback(dir, pane_id, cfg, complete)
         end)
       end
     )
-    return
+    if ok_sys then
+      return
+    end
   end
   run_herdr_cli_fallback(dir, pane_id, cfg, complete)
 end
@@ -260,7 +295,9 @@ function M.navigate(dir, cfg, on_done)
     completed = true
     state.in_flight = false
     if on_done then
-      on_done(result)
+      vim.schedule(function()
+        on_done(result)
+      end)
     end
   end
 

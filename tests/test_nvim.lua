@@ -488,6 +488,51 @@ else
     error(err_t3, 0)
   end
   pass("Tier 2 failure falls back to Tier 3 CLI without E5560")
+
+  -- 7h. vim.system spawn failure (broken shebang ENOENT) must clear in_flight
+  reset_state()
+  local sp_dir = vim.fn.tempname()
+  vim.fn.mkdir(sp_dir, "p")
+  local orig_resolve_sp = herdr_tui.resolve_router_bin
+  local orig_path_sp = vim.env.PATH
+  local ok_sp, err_sp = pcall(function()
+    local broken_bin = sp_dir .. "/broken"
+    vim.fn.writefile({ "#!/nonexistent/herdr-nav-interp", "exit 0" }, broken_bin)
+    vim.fn.setfperm(broken_bin, "rwxr-xr-x")
+
+    herdr_tui.resolve_router_bin = function()
+      return broken_bin
+    end
+    vim.env.HERDR_PANE_ID = "w1:p1"
+    vim.env.HERDR_SOCKET_PATH = sp_dir .. "/missing.sock"
+    vim.env.HERDR_BIN_PATH = broken_bin
+    vim.env.PATH = "/nonexistent-empty-dir"
+    init.setup({ no_mappings = true, zoom_behavior = "preserve", notify_once = false })
+    local done_sp = false
+    local got_reason = nil
+    local orig_notify_sp = vim.notify
+    vim.notify = function() end
+    local ok_nav, nav_err = pcall(function()
+      herdr_tui.navigate("left", config.get(), function(res)
+        got_reason = res and res.reason or nil
+        done_sp = true
+      end)
+    end)
+    vim.wait(1000, function() return done_sp end, 10)
+    vim.notify = orig_notify_sp
+    assert_true(ok_nav, "navigate must not throw on spawn error: " .. tostring(nav_err))
+    assert_true(done_sp, "spawn failure must still invoke completion callback")
+    assert_eq(got_reason, "spawn_failed", "expected spawn_failed reason")
+    assert_eq(herdr_tui.is_in_flight(), false, "in_flight must be cleared after spawn failure")
+  end)
+  herdr_tui.resolve_router_bin = orig_resolve_sp
+  vim.env.PATH = orig_path_sp
+  clear_env()
+  vim.fn.delete(sp_dir, "rf")
+  if not ok_sp then
+    error(err_sp, 0)
+  end
+  pass("vim.system spawn failure clears in_flight without deadlock")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
