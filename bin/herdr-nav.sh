@@ -107,6 +107,7 @@ parse_json_awk() {
   BEGIN {
     vim_re = "^g?(view|l?n?vim?x?)(diff)?$"
     pass_re = tolower(pass_re)
+    hex_digits = "0123456789abcdef"
     matched = 0
     resolved_pane = ""
     zoomed = 0
@@ -122,7 +123,16 @@ parse_json_awk() {
       else break
     }
   }
-  function parse_string(    out, ch, esc) {
+  function hex_val(c,    idx) {
+    idx = index(hex_digits, tolower(c))
+    return idx > 0 ? idx - 1 : -1
+  }
+  function is_zoom_path() {
+    if (depth == 3 && path[1] == "result" && path[2] == "layout" && path[3] == "zoomed") return 1
+    if (depth == 2 && path[1] == "layout" && path[2] == "zoomed") return 1
+    return 0
+  }
+  function parse_string(    out, ch, esc, cp, valid_u, k, hv) {
     if (substr(buf, pos, 1) != "\"") return ""
     pos++
     out = ""
@@ -139,8 +149,17 @@ parse_json_awk() {
         else if (esc == "r") out = out "\r"
         else if (esc == "t") out = out "\t"
         else if (esc == "u") {
-          pos += 4
-          out = out "?"
+          cp = 0
+          valid_u = 1
+          for (k = 0; k < 4; k++) {
+            if (pos > n) { valid_u = 0; break }
+            hv = hex_val(substr(buf, pos, 1))
+            if (hv < 0) { valid_u = 0; break }
+            cp = cp * 16 + hv
+            pos++
+          }
+          if (valid_u && cp > 0 && cp < 128) out = out sprintf("%c", cp)
+          else out = out "?"
         } else {
           out = out esc
         }
@@ -220,7 +239,7 @@ parse_json_awk() {
     }
     if (substr(buf, pos, 4) == "true") {
       pos += 4
-      if (mode == "zoom" && ((depth == 3 && path[1] == "result" && path[2] == "layout" && path[3] == "zoomed") || (depth == 2 && path[1] == "layout" && path[2] == "zoomed"))) {
+      if (mode == "zoom" && is_zoom_path()) {
         zoomed = 1
       }
       return
