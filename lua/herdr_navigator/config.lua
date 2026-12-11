@@ -3,6 +3,13 @@ local M = {}
 local VALID_SAVE = { none = true, update = true, wall = true }
 local VALID_ZOOM = { preserve = true, disable = true, unzoom = true }
 local VALID_PRIORITY = { herdr_first = true, tmux_first = true }
+local BOOL_OPTIONS = {
+  "no_mappings",
+  "terminal_mode",
+  "disable_in_floating_window",
+  "tmux_fallback",
+  "notify_once",
+}
 
 M.DEFAULTS = {
   no_mappings = false,
@@ -20,6 +27,15 @@ M.DEFAULTS = {
 
 local current = vim.deepcopy(M.DEFAULTS)
 local setup_called = false
+local warned = {}
+
+local function warn_once(key, msg)
+  if warned[key] then
+    return
+  end
+  warned[key] = true
+  vim.notify("herdr_navigator: " .. msg, vim.log.levels.WARN)
+end
 
 local function normalize_save_on_switch(v)
   if v == 0 or v == false then
@@ -62,25 +78,44 @@ local function read_globals()
   if vim.g.herdr_navigator_mux_priority ~= nil then
     g.mux_priority = vim.g.herdr_navigator_mux_priority
   end
+  if vim.g.herdr_navigator_socket_timeout_ms ~= nil then
+    g.socket_timeout_ms = vim.g.herdr_navigator_socket_timeout_ms
+  end
+  if vim.g.herdr_navigator_notify_once ~= nil then
+    g.notify_once = vim.g.herdr_navigator_notify_once == 1 or vim.g.herdr_navigator_notify_once == true
+  end
   return g
 end
 
+local function is_valid_timeout_ms(v)
+  return type(v) == "number" and v == v and v >= 1 and v < math.huge
+end
+
 local function validate(cfg)
+  for _, key in ipairs(BOOL_OPTIONS) do
+    if type(cfg[key]) ~= "boolean" then
+      warn_once("bool_" .. key, "invalid " .. key .. "; defaulting to " .. tostring(M.DEFAULTS[key]))
+      cfg[key] = M.DEFAULTS[key]
+    end
+  end
   cfg.save_on_switch = normalize_save_on_switch(cfg.save_on_switch)
   if not VALID_SAVE[cfg.save_on_switch] then
-    vim.notify("herdr_navigator: invalid save_on_switch; defaulting to 'none'", vim.log.levels.WARN)
+    warn_once("save_on_switch", "invalid save_on_switch; defaulting to 'none'")
     cfg.save_on_switch = "none"
   end
   if not VALID_ZOOM[cfg.zoom_behavior] then
-    vim.notify("herdr_navigator: invalid zoom_behavior; defaulting to 'preserve'", vim.log.levels.WARN)
+    warn_once("zoom_behavior", "invalid zoom_behavior; defaulting to 'preserve'")
     cfg.zoom_behavior = "preserve"
   end
   if not VALID_PRIORITY[cfg.mux_priority] then
-    vim.notify("herdr_navigator: invalid mux_priority; defaulting to 'herdr_first'", vim.log.levels.WARN)
+    warn_once("mux_priority", "invalid mux_priority; defaulting to 'herdr_first'")
     cfg.mux_priority = "herdr_first"
   end
-  if type(cfg.socket_timeout_ms) ~= "number" or cfg.socket_timeout_ms <= 0 then
+  if not is_valid_timeout_ms(cfg.socket_timeout_ms) then
+    warn_once("socket_timeout_ms", "invalid socket_timeout_ms; defaulting to " .. tostring(M.DEFAULTS.socket_timeout_ms))
     cfg.socket_timeout_ms = M.DEFAULTS.socket_timeout_ms
+  else
+    cfg.socket_timeout_ms = math.floor(cfg.socket_timeout_ms)
   end
   if type(cfg.ignore_filetypes) ~= "table" then
     cfg.ignore_filetypes = {}
@@ -115,6 +150,7 @@ end
 function M.reset_for_test()
   current = vim.deepcopy(M.DEFAULTS)
   setup_called = false
+  warned = {}
 end
 
 function M.plugin_root()

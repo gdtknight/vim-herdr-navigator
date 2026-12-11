@@ -15,16 +15,22 @@ function M.check()
 
   local router_bin = herdr_tui.resolve_router_bin()
   if router_bin then
-    local res = vim.system({ router_bin, "--version" }, { text = true }):wait(1000)
-    if res.code == 0 then
+    local ok_run, res = pcall(function()
+      return vim.system({ router_bin, "--version" }, { text = true }):wait(1000)
+    end)
+    if not ok_run or type(res) ~= "table" then
+      health.warn("bin/herdr-nav failed to execute: " .. tostring(res))
+    elseif res.code == 0 then
       local ver = vim.trim(res.stdout or "")
       if ver:find("(c99)", 1, true) then
         health.ok("Native C99 router built: " .. ver .. " (" .. router_bin .. ")")
       else
-        health.warn("POSIX sh fallback router active: " .. ver .. " (run `make build` with a C compiler for ~5.8ms speed)")
+        health.warn(
+          "POSIX sh fallback router active: " .. ver .. " (run `make build` with a C compiler for ~5.8ms speed)"
+        )
       end
     else
-      health.warn("bin/herdr-nav failed --version check")
+      health.warn("bin/herdr-nav failed --version check (exit " .. tostring(res.code) .. ")")
     end
   else
     health.warn(
@@ -35,23 +41,36 @@ function M.check()
 
   local pane_id = vim.env.HERDR_PANE_ID
   local sock_path = vim.env.HERDR_SOCKET_PATH
-  if pane_id and pane_id ~= "" then
+  local has_pane = pane_id ~= nil and pane_id ~= ""
+  local has_sock = sock_path ~= nil and sock_path ~= ""
+
+  if has_pane then
     health.ok("Running inside Herdr pane: " .. pane_id)
+    if not has_sock then
+      health.info("HERDR_SOCKET_PATH not set (using Tier 2/3 router or CLI fallback)")
+    end
   else
     health.info("HERDR_PANE_ID not set (outside Herdr; tmux fallback / plain wincmd active)")
+    if has_sock then
+      health.info("HERDR_SOCKET_PATH is set without HERDR_PANE_ID (Herdr pane routing inactive)")
+    end
   end
 
-  if sock_path and sock_path ~= "" then
+  if has_sock then
     local ping_done = false
     local ping_ok = false
-    local ping_msg = ""
+    local ping_msg = "socket ping timed out (400ms)"
     herdr_tui.socket_rpc(sock_path, { id = "health", method = "ping", params = {} }, 300, function(resp, err)
       ping_done = true
       if err then
         ping_msg = err
-      elseif resp and resp.result and resp.result.type == "pong" then
+      elseif type(resp) == "table" and type(resp.result) == "table" and resp.result.type == "pong" then
         ping_ok = true
-        ping_msg = string.format("herdr %s (protocol %s)", tostring(resp.result.version), tostring(resp.result.protocol))
+        ping_msg = string.format(
+          "herdr %s (protocol %s)",
+          tostring(resp.result.version),
+          tostring(resp.result.protocol)
+        )
       else
         ping_msg = "unexpected ping response"
       end

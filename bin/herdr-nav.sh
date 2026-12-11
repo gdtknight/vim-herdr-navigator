@@ -91,9 +91,10 @@ fi
 PANE_ID="${HERDR_PANE_ID:-${HERDR_ACTIVE_PANE_ID:-}}"
 
 # Validate optional HERDR_NAV_PASSTHROUGH_RE without crashing awk
+# Pass regex via ENVIRON (not `awk -v`) so backslashes like `\.` are preserved verbatim.
 PASS_RE="${HERDR_NAV_PASSTHROUGH_RE:-}"
 if [ -n "$PASS_RE" ]; then
-  if ! printf '' | awk -v r="$PASS_RE" 'BEGIN { if ("" ~ r) {} }' 2>/dev/null; then
+  if ! HERDR_NAV_AWK_PASS_RE="$PASS_RE" awk 'BEGIN { r = tolower(ENVIRON["HERDR_NAV_AWK_PASS_RE"]); if ("" ~ r) {} }' </dev/null 2>/dev/null; then
     printf 'herdr-nav: ignoring invalid HERDR_NAV_PASSTHROUGH_RE regex\n' >&2
     PASS_RE=""
   fi
@@ -103,10 +104,11 @@ fi
 # Mode "process": prints "MATCH <pane_id>" or "NOMATCH <pane_id>"
 # Mode "zoom":    prints "ZOOMED" or "UNZOOMED"
 parse_json_awk() {
-  awk -v mode="$1" -v pass_re="$2" '
+  HERDR_NAV_AWK_PASS_RE="$2" awk -v mode="$1" '
   BEGIN {
     vim_re = "^g?(view|l?n?vim?x?)(diff)?$"
-    pass_re = tolower(pass_re)
+    pass_re = tolower(ENVIRON["HERDR_NAV_AWK_PASS_RE"])
+    hex_digits = "0123456789abcdef"
     matched = 0
     resolved_pane = ""
     zoomed = 0
@@ -122,7 +124,17 @@ parse_json_awk() {
       else break
     }
   }
-  function parse_string(    out, ch, esc) {
+  function hex_val(c,    idx) {
+    if (length(c) != 1) return -1
+    idx = index(hex_digits, tolower(c))
+    return idx > 0 ? idx - 1 : -1
+  }
+  function is_zoom_path() {
+    if (depth == 3 && path[1] == "result" && path[2] == "layout" && path[3] == "zoomed") return 1
+    if (depth == 2 && path[1] == "layout" && path[2] == "zoomed") return 1
+    return 0
+  }
+  function parse_string(    out, ch, esc, cp, valid_u, k, hv) {
     if (substr(buf, pos, 1) != "\"") return ""
     pos++
     out = ""
@@ -135,12 +147,23 @@ parse_json_awk() {
         esc = substr(buf, pos, 1)
         pos++
         if (esc == "\"" || esc == "\\" || esc == "/") out = out esc
+        else if (esc == "b") out = out "\b"
+        else if (esc == "f") out = out "\f"
         else if (esc == "n") out = out "\n"
         else if (esc == "r") out = out "\r"
         else if (esc == "t") out = out "\t"
         else if (esc == "u") {
-          pos += 4
-          out = out "?"
+          cp = 0
+          valid_u = 1
+          for (k = 0; k < 4; k++) {
+            if (pos > n) { valid_u = 0; break }
+            hv = hex_val(substr(buf, pos, 1))
+            if (hv < 0) { valid_u = 0; break }
+            cp = cp * 16 + hv
+            pos++
+          }
+          if (valid_u && cp > 0 && cp < 128) out = out sprintf("%c", cp)
+          else out = out "?"
         } else {
           out = out esc
         }
@@ -220,7 +243,7 @@ parse_json_awk() {
     }
     if (substr(buf, pos, 4) == "true") {
       pos += 4
-      if (mode == "zoom" && ((depth == 3 && path[1] == "result" && path[2] == "layout" && path[3] == "zoomed") || (depth == 2 && path[1] == "layout" && path[2] == "zoomed"))) {
+      if (mode == "zoom" && is_zoom_path()) {
         zoomed = 1
       }
       return
@@ -295,9 +318,9 @@ if [ "$ZOOM_MODE" = "disable" ] || [ "$ZOOM_MODE" = "unzoom" ]; then
         exit 0
       fi
       if [ -n "$PANE_ID" ]; then
-        "$HERDR_BIN" pane zoom --pane "$PANE_ID" --off >/dev/null
+        "$HERDR_BIN" pane zoom --pane "$PANE_ID" --off >/dev/null 2>&1 || true
       else
-        "$HERDR_BIN" pane zoom --off >/dev/null
+        "$HERDR_BIN" pane zoom --off >/dev/null 2>&1 || true
       fi
     fi
   fi

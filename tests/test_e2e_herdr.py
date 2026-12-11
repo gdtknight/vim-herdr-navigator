@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -93,7 +94,17 @@ default_shell = "/bin/sh"
         env["XDG_CACHE_HOME"] = str(home / ".cache")
         env["HERDR_CONFIG_PATH"] = str(cfg_path)
         env["HERDR_SOCKET_PATH"] = str(sock_path)
-        for k in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_ACTIVE_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID"):
+        for k in (
+            "HERDR_ENV",
+            "HERDR_PANE_ID",
+            "HERDR_ACTIVE_PANE_ID",
+            "HERDR_TAB_ID",
+            "HERDR_WORKSPACE_ID",
+            "HERDR_BIN_PATH",
+            "HERDR_PLUGIN_ROOT",
+            "HERDR_NAV_PASSTHROUGH_RE",
+            "HERDR_NAV_ZOOM_BEHAVIOR",
+        ):
             env.pop(k, None)
 
         # 1. Link plugin via `herdr plugin link` before starting server
@@ -110,9 +121,8 @@ default_shell = "/bin/sh"
         server = subprocess.Popen(
             ["herdr", "server"],
             env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             wait_for_server(sock_path)
@@ -180,16 +190,20 @@ vim.api.nvim_create_autocmd("VimEnter", {{
             sock_rpc(
                 sock_path,
                 "pane.send_text",
-                {"pane_id": pane2, "text": f"nvim -u {init_lua}\n"},
+                {"pane_id": pane2, "text": f"nvim -u {shlex.quote(str(init_lua))}\n"},
                 "nv",
             )
 
-            # Wait until Neovim starts and logs START
+            # Wait until Neovim starts and flushes START line
             deadline = time.time() + 6.0
-            while time.time() < deadline and not win_trace.exists():
+            start_lines: list[str] = []
+            while time.time() < deadline:
+                if win_trace.exists():
+                    start_lines = win_trace.read_text(encoding="utf-8").strip().splitlines()
+                    if start_lines and ":" in start_lines[0]:
+                        break
                 time.sleep(0.1)
-            assert win_trace.exists(), "Neovim failed to start inside pane2"
-            start_lines = win_trace.read_text(encoding="utf-8").strip().splitlines()
+            assert start_lines and ":" in start_lines[0], "Neovim failed to log START inside pane2"
             start_win = start_lines[0].split(":")[1]
 
             # Step 3a: First left press inside right Neovim split -> must move to left Neovim split (pane stays pane2)
@@ -281,6 +295,10 @@ vim.api.nvim_create_autocmd("VimEnter", {{
                 server.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 server.kill()
+                try:
+                    server.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
 
 
 if __name__ == "__main__":

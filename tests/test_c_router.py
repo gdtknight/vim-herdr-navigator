@@ -49,8 +49,14 @@ class MockHerdrServer:
                     req = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
                     self.requests.append(req)
                     resp = self.handler(req)
+                    if isinstance(resp, bytes):
+                        payload = resp
+                    elif isinstance(resp, str):
+                        payload = resp.encode("utf-8")
+                    else:
+                        payload = (json.dumps(resp) + "\n").encode("utf-8")
                     try:
-                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                        conn.sendall(payload)
                     except OSError:
                         pass
             finally:
@@ -66,10 +72,12 @@ class MockHerdrServer:
 def run_router(args: list[str], extra_env: dict[str, str]) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     for k in (
+        "HERDR_ENV",
         "HERDR_PANE_ID",
         "HERDR_ACTIVE_PANE_ID",
         "HERDR_SOCKET_PATH",
         "HERDR_BIN_PATH",
+        "HERDR_PLUGIN_ROOT",
         "HERDR_NAV_PASSTHROUGH_RE",
         "HERDR_NAV_ZOOM_BEHAVIOR",
     ):
@@ -479,61 +487,39 @@ def test_14_json_special_chars_escaped_roundtrip() -> None:
 
 
 def test_15_unicode_escape_and_overlong_strings() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        sock = Path(td) / "uni.sock"
-        reqs: list[dict] = []
-        stop_evt = threading.Event()
-        srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        srv_sock.bind(str(sock))
-        srv_sock.listen(4)
-        srv_sock.settimeout(0.1)
+    long_cmd = "a" * 2048
+    long_argv0_nonvim = "/" + ("dir/" * 200) + "notvim"
+    long_argv0_nvim = "/" + ("dir/" * 160) + "nvim"
 
-        def run_raw() -> None:
-            while not stop_evt.is_set():
-                try:
-                    conn, _ = srv_sock.accept()
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-                try:
-                    buf = b""
-                    while b"\n" not in buf:
-                        chunk = conn.recv(65536)
-                        if not chunk:
-                            break
-                        buf += chunk
-                    if buf:
-                        req = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
-                        reqs.append(req)
-                        if req["method"] == "pane.process_info":
-                            # Mix \uXXXX ASCII escapes + >512B overlong argv0/cmdline without overflow
-                            long_cmd = "a" * 2048
-                            long_argv0 = "/" + ("dir/" * 200) + "notvim"
-                            raw_resp = (
-                                '{"id":"1","result":{"type":"pane_process_info","process_info":{'
-                                '"pane_id":"w1:p1","foreground_processes":['
-                                f'{{"pid":1,"name":"sh","argv0":"{long_argv0}","cmdline":"{long_cmd}"}},'
-                                '{"pid":2,"name":"\\u006e\\u0076\\u0069\\u006d","argv0":"\\u006e\\u0076\\u0069\\u006d"}'
-                                "]}}}\n"
-                            )
-                            conn.sendall(raw_resp.encode("utf-8"))
-                        else:
-                            conn.sendall(b'{"id":"2","result":{"type":"ok"}}\n')
-                finally:
-                    conn.close()
+    def h(req):
+        if req["method"] == "pane.process_info":
+            # Mix \uXXXX ASCII escapes + >512B overlong argv0/cmdline without overflow
+            return (
+                '{"id":"1","result":{"type":"pane_process_info","process_info":{'
+                '"pane_id":"w1:p1","foreground_processes":['
+                f'{{"pid":1,"name":"sh","argv0":"{long_argv0_nonvim}","cmdline":"{long_cmd}"}},'
+                '{"pid":2,"name":"\\u006e\\u0076\\u0069\\u006d","argv0":"\\u006e\\u0076\\u0069\\u006d"}'
+                "]}}}\n"
+            )
+        if req["method"] == "pane.send_keys":
+            return {"id": req["id"], "result": {"type": "ok"}}
+        raise AssertionError(f"Unexpected method: {req}")
 
-        t = threading.Thread(target=run_raw, daemon=True)
-        t.start()
-        try:
-            proc = run_router(["left"], {"HERDR_SOCKET_PATH": str(sock), "HERDR_PANE_ID": "w1:p1"})
-            assert proc.returncode == 0, proc.stderr
-            assert [r["method"] for r in reqs] == ["pane.process_info", "pane.send_keys"], reqs
-            print("[PASS] C99: \\uXXXX escapes and >512B overlong tokens parsed safely")
-        finally:
-            stop_evt.set()
-            srv_sock.close()
-            t.join(timeout=2)
+    proc, reqs = run_with_server(h, ["left"], {"HERDR_PANE_ID": "w1:p1"})
+    assert proc.returncode == 0, proc.stderr
+    assert [r["method"] for r in reqs] == ["pane.process_info", "pane.send_keys"], reqs
+
+    def h_long_path(req):
+        if req["method"] == "pane.process_info":
+            return resp_process_info("w1:p1", [{"pid": 3, "name": "wrapper", "argv0": long_argv0_nvim}])
+        if req["method"] == "pane.send_keys":
+            return {"id": req["id"], "result": {"type": "ok"}}
+        raise AssertionError(f"Unexpected method: {req}")
+
+    proc2, reqs2 = run_with_server(h_long_path, ["right"], {"HERDR_PANE_ID": "w1:p1"})
+    assert proc2.returncode == 0, proc2.stderr
+    assert [r["method"] for r in reqs2] == ["pane.process_info", "pane.send_keys"], reqs2
+    print("[PASS] C99: \\uXXXX escapes and >512B overlong argv0/tokens parsed safely")
 
 
 def test_16_legacy_layout_error_falls_back_to_preserve() -> None:
@@ -554,6 +540,27 @@ def test_16_legacy_layout_error_falls_back_to_preserve() -> None:
     out = json.loads(proc.stdout.strip())
     assert out["result"]["focus"]["changed"] is True
     print("[PASS] C99: pane.layout server error safely falls back to preserve mode")
+
+
+def test_17_null_error_field_treated_as_success() -> None:
+    def h(req):
+        if req["method"] == "pane.focus_direction":
+            return {
+                "id": req["id"],
+                "error": None,
+                "result": {
+                    "type": "pane_focus_direction",
+                    "focus": {"changed": True, "source_pane_id": "w1:p1", "focused_pane_id": "w1:p2"},
+                },
+            }
+        raise AssertionError(f"Unexpected method: {req}")
+
+    proc, reqs = run_with_server(h, ["--focus-only", "right"], {"HERDR_PANE_ID": "w1:p1"})
+    assert proc.returncode == 0, proc.stderr
+    assert [r["method"] for r in reqs] == ["pane.focus_direction"]
+    out = json.loads(proc.stdout.strip())
+    assert out["result"]["focus"]["changed"] is True
+    print("[PASS] C99: explicit error:null field is treated as success")
 
 
 def main() -> None:
@@ -579,9 +586,10 @@ def main() -> None:
         test_14_json_special_chars_escaped_roundtrip,
         test_15_unicode_escape_and_overlong_strings,
         test_16_legacy_layout_error_falls_back_to_preserve,
+        test_17_null_error_field_treated_as_success,
     ):
         fn()
-    print("[OK] All 16 C99 router Mock Socket tests passed.")
+    print("[OK] All 17 C99 router Mock Socket tests passed.")
 
 
 if __name__ == "__main__":

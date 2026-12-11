@@ -94,7 +94,7 @@ function! herdr_navigator#should_passthrough() abort
 endfunction
 
 function! herdr_navigator#expr_map(dir, raw_key, from_term) abort
-  if herdr_navigator#should_passthrough()
+  if !has_key(s:wincmd_map, a:dir) || herdr_navigator#should_passthrough()
     return a:raw_key
   endif
   if a:from_term
@@ -109,7 +109,7 @@ function! herdr_navigator#apply_default_mappings() abort
   nnoremap <silent> <expr> <C-k> herdr_navigator#expr_map('up',    "\<C-k>", 0)
   nnoremap <silent> <expr> <C-l> herdr_navigator#expr_map('right', "\<C-l>", 0)
 
-  if get(g:, 'herdr_navigator_terminal_mode', 0)
+  if get(g:, 'herdr_navigator_terminal_mode', 0) && has('terminal') && exists(':tnoremap') == 2
     tnoremap <silent> <expr> <C-h> herdr_navigator#expr_map('left',  "\<C-h>", 1)
     tnoremap <silent> <expr> <C-j> herdr_navigator#expr_map('down',  "\<C-j>", 1)
     tnoremap <silent> <expr> <C-k> herdr_navigator#expr_map('up',    "\<C-k>", 1)
@@ -133,6 +133,35 @@ function! s:is_saveable_buf(bufnr) abort
   return !empty(bufname(a:bufnr))
 endfunction
 
+function! s:save_hidden_buf(bufnr, orig_buf) abort
+  let l:orig_hidden = &hidden
+  let l:orig_bufhidden = getbufvar(a:orig_buf, '&bufhidden')
+  let l:has_wfb = exists('+winfixbuf')
+  let l:orig_wfb = l:has_wfb ? &l:winfixbuf : 0
+  try
+    set hidden
+    call setbufvar(a:orig_buf, '&bufhidden', 'hide')
+    if l:has_wfb
+      let &l:winfixbuf = 0
+    endif
+    noautocmd execute 'silent! keepalt keepjumps buffer ' . a:bufnr
+    if bufnr('%') == a:bufnr
+      silent! update
+    endif
+  finally
+    if bufexists(a:orig_buf) && bufnr('%') != a:orig_buf
+      noautocmd execute 'silent! keepalt keepjumps buffer ' . a:orig_buf
+    endif
+    if bufexists(a:orig_buf)
+      call setbufvar(a:orig_buf, '&bufhidden', l:orig_bufhidden)
+    endif
+    if l:has_wfb
+      let &l:winfixbuf = l:orig_wfb
+    endif
+    let &hidden = l:orig_hidden
+  endtry
+endfunction
+
 function! s:save_buffers(mode) abort
   if a:mode ==# 'none'
     return
@@ -146,19 +175,29 @@ function! s:save_buffers(mode) abort
   if a:mode ==# 'wall'
     let l:cur_win = win_getid()
     let l:cur_buf = bufnr('%')
+    if s:is_saveable_buf(l:cur_buf)
+      silent! update
+    endif
     for l:info in getbufinfo({'bufloaded': 1})
-      if s:is_saveable_buf(l:info.bufnr)
-        if l:info.bufnr == l:cur_buf
+      if l:info.bufnr == l:cur_buf || !s:is_saveable_buf(l:info.bufnr)
+        continue
+      endif
+      let l:wids = win_findbuf(l:info.bufnr)
+      if !empty(l:wids)
+        noautocmd call win_gotoid(l:wids[0])
+        if bufnr('%') == l:info.bufnr
           silent! update
-        else
-          let l:wid = bufwinid(l:info.bufnr)
-          if l:wid != -1 && win_gotoid(l:wid)
-            silent! update
-          endif
         endif
+      else
+        if win_id2tabwin(l:cur_win) != [0, 0]
+          noautocmd call win_gotoid(l:cur_win)
+        endif
+        call s:save_hidden_buf(l:info.bufnr, l:cur_buf)
       endif
     endfor
-    call win_gotoid(l:cur_win)
+    if win_id2tabwin(l:cur_win) != [0, 0]
+      noautocmd call win_gotoid(l:cur_win)
+    endif
   endif
 endfunction
 
@@ -194,46 +233,52 @@ function! herdr_navigator#resolve_backend() abort
   return ''
 endfunction
 
-function! s:parse_focus_changed(text) abort
-  if empty(a:text)
-    return 0
+function! s:dict_get_dict(d, key) abort
+  if type(a:d) != v:t_dict
+    return {}
   endif
-  let l:line = split(a:text, "\n")[0]
+  let l:val = get(a:d, a:key, {})
+  return type(l:val) == v:t_dict ? l:val : {}
+endfunction
+
+function! s:decode_first_json_line(text) abort
+  if empty(a:text)
+    return {}
+  endif
+  let l:lines = split(a:text, "\n")
+  if empty(l:lines)
+    return {}
+  endif
   try
-    let l:decoded = json_decode(l:line)
-    if type(l:decoded) == v:t_dict
-      let l:res = get(l:decoded, 'result', {})
-      if type(l:res) == v:t_dict
-        let l:focus = get(l:res, 'focus', {})
-        if type(l:focus) == v:t_dict && get(l:focus, 'changed', v:false) is# v:true
-          return 1
-        endif
-      endif
-    endif
+    let l:decoded = json_decode(l:lines[0])
+    return type(l:decoded) == v:t_dict ? l:decoded : {}
   catch
+    return {}
   endtry
-  return 0
+endfunction
+
+function! s:parse_focus_changed(text) abort
+  let l:decoded = s:decode_first_json_line(a:text)
+  let l:res = s:dict_get_dict(l:decoded, 'result')
+  let l:focus = s:dict_get_dict(l:res, 'focus')
+  return get(l:focus, 'changed', v:false) is# v:true ? 1 : 0
 endfunction
 
 function! s:parse_layout_zoomed(text) abort
-  if empty(a:text)
-    return 0
+  let l:decoded = s:decode_first_json_line(a:text)
+  let l:res = s:dict_get_dict(l:decoded, 'result')
+  let l:layout = s:dict_get_dict(l:res, 'layout')
+  return get(l:layout, 'zoomed', v:false) is# v:true ? 1 : 0
+endfunction
+
+function! s:has_rpc_error(resp) abort
+  return type(a:resp) == v:t_dict && has_key(a:resp, 'error') && a:resp.error isnot# v:null
+endfunction
+
+function! s:maybe_restore_term(ctx) abort
+  if a:ctx.from_term && win_getid() == a:ctx.orig_win && &buftype ==# 'terminal'
+    call feedkeys('i', 'n')
   endif
-  let l:line = split(a:text, "\n")[0]
-  try
-    let l:decoded = json_decode(l:line)
-    if type(l:decoded) == v:t_dict
-      let l:res = get(l:decoded, 'result', {})
-      if type(l:res) == v:t_dict
-        let l:layout = get(l:res, 'layout', {})
-        if type(l:layout) == v:t_dict && get(l:layout, 'zoomed', v:false) is# v:true
-          return 1
-        endif
-      endif
-    endif
-  catch
-  endtry
-  return 0
 endfunction
 
 function! s:finish_nav(ctx, changed) abort
@@ -251,9 +296,7 @@ function! s:finish_nav(ctx, changed) abort
     return
   endif
 
-  if a:ctx.from_term && win_getid() == a:ctx.orig_win && &buftype ==# 'terminal'
-    call feedkeys('i', 'n')
-  endif
+  call s:maybe_restore_term(a:ctx)
 endfunction
 
 " Tier 1: Direct Unix Socket RPC via ch_open('unix:...', {'mode': 'nl'})
@@ -275,10 +318,15 @@ function! s:handle_rpc_msg(st, ch, msg, on_result, on_fail) abort
   silent! call ch_close(a:ch)
   try
     let l:decoded = json_decode(a:msg)
-    call a:on_result(l:decoded)
   catch
     call a:on_fail('invalid JSON response')
+    return
   endtry
+  if type(l:decoded) != v:t_dict
+    call a:on_fail('non-object JSON response')
+    return
+  endif
+  call a:on_result(l:decoded)
 endfunction
 
 function! s:handle_rpc_close(st, ch, on_fail) abort
@@ -322,7 +370,16 @@ function! s:socket_rpc(sock_path, req_dict, on_result, on_fail) abort
   if has('timers')
     let l:st.timer = timer_start(l:timeout_ms, {tid -> s:handle_rpc_timeout(l:st, l:ch, a:on_fail)})
   endif
-  call ch_sendraw(l:ch, json_encode(a:req_dict) . "\n")
+  try
+    call ch_sendraw(l:ch, json_encode(a:req_dict) . "\n")
+  catch
+    if !l:st.settled
+      let l:st.settled = 1
+      call s:cancel_rpc_timer(l:st)
+      silent! call ch_close(l:ch)
+      call a:on_fail('socket send failed')
+    endif
+  endtry
 endfunction
 
 " Tier 3: Stale-safe herdr CLI fallback
@@ -335,13 +392,36 @@ function! s:handle_cli_exit(ctx, out, status) abort
   endif
 endfunction
 
+function! s:maybe_finish_job(st, on_done) abort
+  if !a:st.done && a:st.exited && a:st.closed
+    let a:st.done = 1
+    call a:on_done(a:st.out, a:st.status)
+  endif
+endfunction
+
+function! s:on_job_close(st, on_done) abort
+  let a:st.closed = 1
+  call s:maybe_finish_job(a:st, a:on_done)
+endfunction
+
+function! s:on_job_exit(st, status, on_done) abort
+  let a:st.exited = 1
+  let a:st.status = a:status
+  call s:maybe_finish_job(a:st, a:on_done)
+endfunction
+
 function! s:run_cli_cmd(cmd, on_done) abort
   if has('job')
-    let l:out = []
-    call job_start(a:cmd, {
-          \ 'out_cb': {ch, msg -> add(l:out, msg)},
-          \ 'exit_cb': {job, status -> a:on_done(l:out, status)},
+    let l:st = {'out': [], 'closed': 0, 'exited': 0, 'status': 0, 'done': 0}
+    let l:job = job_start(a:cmd, {
+          \ 'out_cb': {ch, msg -> add(l:st.out, msg)},
+          \ 'close_cb': {ch -> s:on_job_close(l:st, a:on_done)},
+          \ 'exit_cb': {job, status -> s:on_job_exit(l:st, status, a:on_done)},
           \ })
+    if job_status(l:job) ==# 'fail' && !l:st.done
+      let l:st.done = 1
+      call a:on_done([], 1)
+    endif
   else
     let l:res = system(join(map(copy(a:cmd), 'shellescape(v:val)'), ' '))
     call a:on_done([l:res], v:shell_error)
@@ -401,31 +481,21 @@ function! s:run_router_or_cli(ctx) abort
   let l:router_bin = s:resolve_router_bin()
   if !empty(l:router_bin)
     let l:cmd = [l:router_bin, '--focus-only', '--zoom', a:ctx.zoom, a:ctx.dir]
-    if has('job')
-      let l:out = []
-      call job_start(l:cmd, {
-            \ 'out_cb': {ch, msg -> add(l:out, msg)},
-            \ 'exit_cb': {job, status -> s:handle_router_exit(a:ctx, l:out, status)},
-            \ })
-      return
-    else
-      let l:res = system(join(map(copy(l:cmd), 'shellescape(v:val)'), ' '))
-      if v:shell_error == 0
-        call s:finish_nav(a:ctx, s:parse_focus_changed(l:res))
-        return
-      endif
-    endif
+    call s:run_cli_cmd(l:cmd, {out, status -> s:handle_router_exit(a:ctx, out, status)})
+    return
   endif
   call s:run_herdr_cli(a:ctx)
 endfunction
 
 function! s:handle_focus_resp(ctx, resp) abort
-  if has_key(a:resp, 'error')
+  if s:has_rpc_error(a:resp)
     call s:record_error('socket_focus_err', 'pane.focus_direction server error')
     call s:finish_nav(a:ctx, 0)
     return
   endif
-  let l:changed = get(get(get(a:resp, 'result', {}), 'focus', {}), 'changed', v:false) is# v:true
+  let l:res = s:dict_get_dict(a:resp, 'result')
+  let l:focus = s:dict_get_dict(l:res, 'focus')
+  let l:changed = get(l:focus, 'changed', v:false) is# v:true
   call s:finish_nav(a:ctx, l:changed)
 endfunction
 
@@ -444,11 +514,13 @@ function! s:do_socket_focus(sock, ctx) abort
 endfunction
 
 function! s:handle_layout_resp(sock, ctx, resp) abort
-  if has_key(a:resp, 'error')
+  if s:has_rpc_error(a:resp)
     call s:do_socket_focus(a:sock, a:ctx)
     return
   endif
-  let l:zoomed = get(get(get(a:resp, 'result', {}), 'layout', {}), 'zoomed', v:false) is# v:true
+  let l:res = s:dict_get_dict(a:resp, 'result')
+  let l:layout = s:dict_get_dict(l:res, 'layout')
+  let l:zoomed = get(l:layout, 'zoomed', v:false) is# v:true
   if !l:zoomed
     call s:do_socket_focus(a:sock, a:ctx)
     return
@@ -472,6 +544,7 @@ endfunction
 
 function! s:herdr_navigate(ctx) abort
   if s:in_flight
+    call s:maybe_restore_term(a:ctx)
     return
   endif
   let s:in_flight = 1
@@ -500,26 +573,29 @@ function! s:herdr_navigate(ctx) abort
         \ )
 endfunction
 
-function! s:tmux_navigate(dir) abort
+function! s:handle_tmux_exit(ctx, status) abort
+  if a:status != 0
+    call s:maybe_restore_term(a:ctx)
+  endif
+endfunction
+
+function! s:tmux_navigate(ctx) abort
   let l:save_mode = s:opt_save_on_switch()
   if l:save_mode !=# 'none'
     call s:save_buffers(l:save_mode)
   endif
-  let l:cmd = 'TmuxNavigate' . s:tmux_cmd_suffix[a:dir]
+  let l:cmd = 'TmuxNavigate' . s:tmux_cmd_suffix[a:ctx.dir]
   if exists(':' . l:cmd) == 2
     silent! execute l:cmd
     return
   endif
   let l:tmux_bin = exepath('tmux')
   if empty(l:tmux_bin)
+    call s:maybe_restore_term(a:ctx)
     return
   endif
-  let l:argv = [l:tmux_bin, 'select-pane', s:tmux_select_flag[a:dir]]
-  if has('job')
-    call job_start(l:argv)
-  else
-    call system(join(map(copy(l:argv), 'shellescape(v:val)'), ' '))
-  endif
+  let l:argv = [l:tmux_bin, 'select-pane', s:tmux_select_flag[a:ctx.dir]]
+  call s:run_cli_cmd(l:argv, {out, status -> s:handle_tmux_exit(a:ctx, status)})
 endfunction
 
 function! herdr_navigator#navigate(dir, ...) abort
@@ -536,28 +612,58 @@ function! herdr_navigator#navigate(dir, ...) abort
     return 1
   endif
 
+  let l:ctx = {
+        \ 'dir': a:dir,
+        \ 'pane_id': $HERDR_PANE_ID,
+        \ 'zoom': s:opt_zoom_behavior(),
+        \ 'from_term': l:from_term,
+        \ 'orig_win': l:orig_win,
+        \ 'done': 0,
+        \ }
   let l:backend = herdr_navigator#resolve_backend()
   if l:backend ==# 'herdr_tui'
-    let l:ctx = {
-          \ 'dir': a:dir,
-          \ 'pane_id': $HERDR_PANE_ID,
-          \ 'zoom': s:opt_zoom_behavior(),
-          \ 'from_term': l:from_term,
-          \ 'orig_win': l:orig_win,
-          \ 'done': 0,
-          \ }
     call s:herdr_navigate(l:ctx)
   elseif l:backend ==# 'tmux'
-    call s:tmux_navigate(a:dir)
-  elseif l:from_term && win_getid() == l:orig_win && &buftype ==# 'terminal'
-    call feedkeys('i', 'n')
+    call s:tmux_navigate(l:ctx)
+  else
+    call s:maybe_restore_term(l:ctx)
   endif
   return 1
 endfunction
 
+function! herdr_navigator#config_snippet() abort
+  let l:lines = [
+        \ '# Option 1 (Recommended): herdr plugin link + plugin_action',
+        \ '# Run once:',
+        \ '#   herdr plugin link ' . s:plugin_root,
+        \ '# Then add to ~/.config/herdr/config.toml:',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+h"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.left"',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+j"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.down"',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+k"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.up"',
+        \ '',
+        \ '[[keys.command]]',
+        \ 'key = "ctrl+l"',
+        \ 'type = "plugin_action"',
+        \ 'command = "vim-herdr-navigator.right"',
+        \ '',
+        \ '# Option 2 (Alternative): direct shell binding without `herdr plugin link`',
+        \ '# command = "' . s:plugin_root . '/bin/herdr-nav left" (with type = "shell")',
+        \ ]
+  return join(l:lines, "\n")
+endfunction
+
 function! herdr_navigator#print_config() abort
-  echo '# Option 1 (Recommended): herdr plugin link + plugin_action'
-  echo '#   herdr plugin link ' . s:plugin_root
-  echo '# Add [[keys.command]] with type = "plugin_action", command = "vim-herdr-navigator.<left|down|up|right>"'
-  echo '# Option 2 (Alternative): type = "shell", command = "' . s:plugin_root . '/bin/herdr-nav <dir>"'
+  echo herdr_navigator#config_snippet()
 endfunction

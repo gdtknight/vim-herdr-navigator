@@ -65,8 +65,8 @@ pass "herdr-plugin.toml contains all 4 directional actions"
 [ -f VERSION ] || fail "VERSION file missing"
 expected_ver=$(tr -d ' \t\r\n' < VERSION)
 [ -n "$expected_ver" ] || fail "VERSION file is empty"
-grep -Fq "version = \"$expected_ver\"" herdr-plugin.toml || fail "herdr-plugin.toml version does not match VERSION ($expected_ver)"
-grep -Fq "#define HERDR_NAV_VERSION \"$expected_ver\"" native/herdr_nav.c || fail "native/herdr_nav.c fallback HERDR_NAV_VERSION does not match VERSION ($expected_ver)"
+grep -Fxq "version = \"$expected_ver\"" herdr-plugin.toml || fail "herdr-plugin.toml version does not match VERSION ($expected_ver)"
+grep -Fxq "#define HERDR_NAV_VERSION \"$expected_ver\"" native/herdr_nav.c || fail "native/herdr_nav.c fallback HERDR_NAV_VERSION does not match VERSION ($expected_ver)"
 ver_bin=$(./bin/herdr-nav --version)
 case "$ver_bin" in
   "herdr-nav $expected_ver "*) ;;

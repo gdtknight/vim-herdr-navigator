@@ -56,6 +56,12 @@ call s:assert(herdr_navigator#resolve_backend() ==# 'tmux', 'tmux_first should p
 let g:herdr_navigator_tmux_fallback = 0
 call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_tui', 'tmux_fallback=0 should skip tmux')
 
+" 5. expr_map direction whitelist & config_snippet parity
+call s:assert(herdr_navigator#expr_map("left');echo 1;'", "\<C-h>", 0) ==# "\<C-h>", 'invalid dir must not inject into expr_map')
+let s:snippet = herdr_navigator#config_snippet()
+call s:assert(stridx(s:snippet, 'type = "plugin_action"') >= 0, 'config_snippet should include plugin_action')
+call s:assert(stridx(s:snippet, 'vim-herdr-navigator.left') >= 0, 'config_snippet should include directional actions')
+
 if !empty(s:errors)
   call writefile(s:errors, '/dev/stderr')
   cquit 1

@@ -393,6 +393,232 @@ endwhile
         print("[PASS] vim-socket: Tier 3 CLI fallback enforces zoom_behavior=disable and unzoom")
 
 
+def test_06_vim_socket_immediate_close_recovers_cleanly() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "eof.sock"
+        log_file = Path(td) / "calls.log"
+        mock_herdr = Path(td) / "herdr"
+        mock_herdr.write_text(
+            f"""#!/bin/sh
+echo "$@" >> "{log_file}"
+printf '{{"id":"f","result":{{"type":"pane_focus_direction","focus":{{"changed":true}}}}}}\\n'
+""",
+            encoding="utf-8",
+        )
+        mock_herdr.chmod(0o755)
+
+        unbuilt_rtp = Path(td) / "rtp"
+        unbuilt_rtp.mkdir()
+        (unbuilt_rtp / "plugin").symlink_to(ROOT / "plugin")
+        (unbuilt_rtp / "autoload").symlink_to(ROOT / "autoload")
+
+        stop_evt = threading.Event()
+        srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv_sock.bind(str(sock))
+        srv_sock.listen(4)
+        srv_sock.settimeout(0.1)
+
+        def accept_and_close() -> None:
+            while not stop_evt.is_set():
+                try:
+                    conn, _ = srv_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                conn.close()
+
+        t = threading.Thread(target=accept_and_close, daemon=True)
+        t.start()
+        try:
+            marker = Path(td) / "in_flight.txt"
+            script = f"""
+let g:herdr_navigator_zoom_behavior = 'preserve'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
+"""
+            proc = run_vim_script(
+                script,
+                {
+                    "HERDR_PANE_ID": "w1:p1",
+                    "HERDR_SOCKET_PATH": str(sock),
+                    "HERDR_BIN_PATH": str(mock_herdr),
+                },
+                rtp_root=unbuilt_rtp,
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert marker.read_text(encoding="utf-8").strip() == "0", "in_flight must clear on immediate EOF"
+            calls = log_file.read_text(encoding="utf-8").strip().splitlines()
+            assert calls == ["pane focus --direction left --pane w1:p1"], calls
+            print("[PASS] vim-socket: immediate server close recovers cleanly without E906 or in_flight leak")
+        finally:
+            stop_evt.set()
+            srv_sock.close()
+            t.join(timeout=2)
+
+
+def test_07_vim_wall_saves_hidden_and_other_tab_buffers() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "herdr.sock"
+        hidden_file = Path(td) / "hidden.txt"
+        tab_file = Path(td) / "other_tab.txt"
+        cur_file = Path(td) / "current.txt"
+        hidden_file.write_text("hidden-orig\n", encoding="utf-8")
+        tab_file.write_text("tab-orig\n", encoding="utf-8")
+        cur_file.write_text("cur-orig\n", encoding="utf-8")
+
+        def h(req):
+            if req["method"] == "pane.focus_direction":
+                # Also verify `"error": null` is treated as success, not error
+                return {
+                    "id": req["id"],
+                    "error": None,
+                    "result": {"type": "pane_focus_direction", "focus": {"changed": True}},
+                }
+            return {"id": req["id"], "result": {"type": "ok"}}
+
+        srv = MockHerdrServer(sock, h)
+        srv.start()
+        try:
+            win_check = Path(td) / "win_check.txt"
+            script = f"""
+set hidden
+let g:herdr_navigator_zoom_behavior = 'preserve'
+let g:herdr_navigator_save_on_switch = 'wall'
+edit {hidden_file}
+call setline(1, 'hidden-saved')
+enew
+edit {tab_file}
+call setline(1, 'tab-saved')
+tabnew {cur_file}
+call setline(1, 'cur-saved')
+let s:before_win = win_getid()
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(win_getid() == s:before_win)], '{win_check}')
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert hidden_file.read_text(encoding="utf-8").strip() == "hidden-saved"
+            assert tab_file.read_text(encoding="utf-8").strip() == "tab-saved"
+            assert cur_file.read_text(encoding="utf-8").strip() == "cur-saved"
+            assert win_check.read_text(encoding="utf-8").strip() == "1", "original window must be restored"
+            print("[PASS] vim-socket: save_on_switch='wall' saves hidden + other-tab buffers and accepts error:null")
+        finally:
+            srv.stop()
+
+
+def test_08_vim_null_result_and_bufhidden_wipe_safety() -> None:
+    # 8a. result: null must NOT raise E1531 or deadlock s:in_flight
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "null_res.sock"
+
+        def h_null(req):
+            return {"id": req["id"], "result": None}
+
+        srv = MockHerdrServer(sock, h_null)
+        srv.start()
+        try:
+            marker = Path(td) / "in_flight.txt"
+            script = f"""
+let g:herdr_navigator_zoom_behavior = 'preserve'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert marker.read_text(encoding="utf-8").strip() == "0", "in_flight must clear on result:null"
+        finally:
+            srv.stop()
+
+    # 8b. save_on_switch='wall' preserves active bufhidden=wipe buffer while saving hidden file
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "wipe.sock"
+        hidden_file = Path(td) / "hidden.txt"
+        hidden_file.write_text("orig\n", encoding="utf-8")
+
+        def h_ok(req):
+            return {
+                "id": req["id"],
+                "result": {"type": "pane_focus_direction", "focus": {"changed": True}},
+            }
+
+        srv = MockHerdrServer(sock, h_ok)
+        srv.start()
+        try:
+            check_file = Path(td) / "wipe_check.txt"
+            script = f"""
+set hidden
+let g:herdr_navigator_zoom_behavior = 'preserve'
+let g:herdr_navigator_save_on_switch = 'wall'
+edit {hidden_file}
+call setline(1, 'saved-from-hidden')
+enew
+setlocal buftype=nofile bufhidden=wipe
+let s:scratch_buf = bufnr('%')
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(bufexists(s:scratch_buf)), string(bufnr('%') == s:scratch_buf), &bufhidden], '{check_file}')
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert hidden_file.read_text(encoding="utf-8").strip() == "saved-from-hidden"
+            lines = check_file.read_text(encoding="utf-8").strip().splitlines()
+            assert lines == ["1", "1", "wipe"], lines
+            print("[PASS] vim-socket: result:null avoids E1531 and wall preserves bufhidden=wipe buffer")
+        finally:
+            srv.stop()
+
+
+def test_09_vim_newline_only_cli_output_no_e684() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        unbuilt_rtp = Path(td) / "rtp"
+        unbuilt_rtp.mkdir()
+        (unbuilt_rtp / "plugin").symlink_to(ROOT / "plugin")
+        (unbuilt_rtp / "autoload").symlink_to(ROOT / "autoload")
+
+        mock_herdr = Path(td) / "herdr"
+        mock_herdr.write_text("#!/bin/sh\nprintf '\\n\\n'\n", encoding="utf-8")
+        mock_herdr.chmod(0o755)
+        marker = Path(td) / "in_flight.txt"
+        script = f"""
+let g:herdr_navigator_zoom_behavior = 'disable'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
+"""
+        proc = run_vim_script(
+            script,
+            {"HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(mock_herdr)},
+            rtp_root=unbuilt_rtp,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert marker.read_text(encoding="utf-8").strip() == "0", "newline-only CLI output must clear in_flight"
+        print("[PASS] vim-socket: newline-only CLI output avoids E684 and clears in_flight")
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -411,7 +637,11 @@ def main() -> None:
     test_03_vim_tier2_fallback_when_socket_unavailable()
     test_04_vim_socket_hang_timeout_recovers_in_flight()
     test_05_vim_tier3_cli_zoom_disable_and_unzoom()
-    print("[OK] All 5 Classic Vim socket integration tests passed.")
+    test_06_vim_socket_immediate_close_recovers_cleanly()
+    test_07_vim_wall_saves_hidden_and_other_tab_buffers()
+    test_08_vim_null_result_and_bufhidden_wipe_safety()
+    test_09_vim_newline_only_cli_output_no_e684()
+    print("[OK] All 9 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":

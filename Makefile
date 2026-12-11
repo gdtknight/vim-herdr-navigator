@@ -31,7 +31,7 @@ build-sh:
 
 lint:
 	@sh -n "$(FALLBACK_SH)"
-	@for f in tests/*.sh; do [ -f "$$f" ] && sh -n "$$f"; done
+	@for f in tests/*.sh; do [ -f "$$f" ] || continue; sh -n "$$f"; done
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck "$(FALLBACK_SH)" tests/*.sh; \
 	elif [ "$(REQUIRE_SHELLCHECK)" = "1" ]; then \
@@ -43,16 +43,20 @@ lint:
 	@echo "[lint] OK"
 
 check-version:
-	@expected="$(VERSION)"; \
-	[ -n "$$expected" ] || { echo "[version] VERSION file is empty" >&2; exit 1; }; \
-	if [ -n "$(TAG)" ] && [ "$(TAG)" != "v$$expected" ]; then \
-		echo "[version] Tag '$(TAG)' does not match VERSION 'v$$expected'" >&2; \
+	@if [ ! -f VERSION ]; then \
+		echo "[version] VERSION file is missing" >&2; \
 		exit 1; \
 	fi; \
-	grep -Fq "version = \"$$expected\"" herdr-plugin.toml || { echo "[version] herdr-plugin.toml mismatch (expected $$expected)" >&2; exit 1; }; \
-	grep -Fq "#define HERDR_NAV_VERSION \"$$expected\"" "$(SRC_C)" || { echo "[version] $(SRC_C) mismatch (expected $$expected)" >&2; exit 1; }; \
-	grep -Fq "HERDR_NAV_VERSION=\"$$expected\"" "$(FALLBACK_SH)" || { echo "[version] $(FALLBACK_SH) mismatch (expected $$expected)" >&2; exit 1; }; \
-	echo "[version] OK ($$expected)"
+	expected=$$(tr -d ' \t\r\n' < VERSION); \
+	[ -n "$$expected" ] || { echo "[version] VERSION file is empty" >&2; exit 1; }; \
+	if [ -n "$${TAG:-}" ] && [ "$${TAG:-}" != "v$$expected" ]; then \
+		printf "[version] Tag '%s' does not match VERSION 'v%s'\n" "$${TAG}" "$$expected" >&2; \
+		exit 1; \
+	fi; \
+	grep -Fxq "version = \"$$expected\"" herdr-plugin.toml || { printf '[version] herdr-plugin.toml mismatch (expected %s)\n' "$$expected" >&2; exit 1; }; \
+	grep -Fxq "#define HERDR_NAV_VERSION \"$$expected\"" "$(SRC_C)" || { printf '[version] %s mismatch (expected %s)\n' "$(SRC_C)" "$$expected" >&2; exit 1; }; \
+	grep -Fxq "HERDR_NAV_VERSION=\"$$expected\"" "$(FALLBACK_SH)" || { printf '[version] %s mismatch (expected %s)\n' "$(FALLBACK_SH)" "$$expected" >&2; exit 1; }; \
+	printf '[version] OK (%s)\n' "$$expected"
 
 test: build
 	@sh tests/test_scaffold.sh
@@ -76,7 +80,8 @@ test-asan:
 	@ASAN_OPTIONS="halt_on_error=1:abort_on_error=1" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
 		python3 tests/test_c_router.py; \
 		rc=$$?; \
-		$(MAKE) -s build >/dev/null; \
+		rm -rf "$(TARGET).dSYM"; \
+		$(MAKE) -s build >/dev/null || { brc=$$?; [ "$$rc" -eq 0 ] && rc=$$brc; }; \
 		exit $$rc
 
 test-sh-mode: build-sh
@@ -87,11 +92,11 @@ test-sh-mode: build-sh
 		if command -v vim >/dev/null 2>&1; then vim -Nu NONE --not-a-term -es -S tests/test_vim.vim && python3 tests/test_vim_socket.py; fi \
 	); \
 	rc=$$?; \
-	$(MAKE) -s build >/dev/null; \
+	$(MAKE) -s build >/dev/null || { brc=$$?; [ "$$rc" -eq 0 ] && rc=$$brc; }; \
 	exit $$rc
 
 test-e2e: build
 	@python3 tests/test_e2e_herdr.py
 
 clean:
-	@rm -f "$(TARGET)" *.o
+	@rm -rf "$(TARGET)" "$(TARGET).dSYM" *.o

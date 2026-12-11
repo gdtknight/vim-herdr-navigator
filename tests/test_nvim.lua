@@ -35,6 +35,9 @@ local function clear_env()
   vim.env.HERDR_ACTIVE_PANE_ID = nil
   vim.env.HERDR_SOCKET_PATH = nil
   vim.env.HERDR_BIN_PATH = nil
+  vim.env.HERDR_PLUGIN_ROOT = nil
+  vim.env.HERDR_NAV_PASSTHROUGH_RE = nil
+  vim.env.HERDR_NAV_ZOOM_BEHAVIOR = nil
   vim.env.TMUX = nil
 end
 
@@ -247,7 +250,36 @@ assert_eq(
   "<C-\\><C-n><Cmd>lua require('herdr_navigator').navigate('right', { from_terminal = true })<CR>",
   "expr_map must include terminal exit sequence when from_terminal=true"
 )
-pass("public expr_map() helper preserves passthrough for custom keys")
+assert_eq(init.expr_map("left') + error('inj", "<C-h>"), "<C-h>", "invalid dir must fall back to raw_key")
+assert_eq(init.expr_map(nil, nil), "", "nil dir and nil raw_key must safely return empty string")
+pass("public expr_map() helper preserves passthrough and rejects invalid dir")
+
+-- 6e. config.lua global bridge + NaN/Inf/boolean validation + warn_once debounce
+reset_state()
+local cfg_warns = 0
+local orig_cfg_notify = vim.notify
+vim.notify = function() cfg_warns = cfg_warns + 1 end
+vim.g.herdr_navigator_socket_timeout_ms = 250
+vim.g.herdr_navigator_notify_once = 0
+local gcfg = config.get()
+assert_eq(gcfg.socket_timeout_ms, 250, "g:herdr_navigator_socket_timeout_ms must bridge to config")
+assert_eq(gcfg.notify_once, false, "g:herdr_navigator_notify_once=0 must bridge to false")
+vim.g.herdr_navigator_socket_timeout_ms = nil
+vim.g.herdr_navigator_notify_once = nil
+local bad_cfg = config.apply({
+  no_mappings = true,
+  tmux_fallback = "false",
+  socket_timeout_ms = 0 / 0,
+})
+assert_eq(bad_cfg.tmux_fallback, true, "non-boolean tmux_fallback must fall back to default")
+assert_eq(bad_cfg.socket_timeout_ms, 100, "NaN socket_timeout_ms must fall back to default")
+local inf_cfg = config.apply({ no_mappings = true, socket_timeout_ms = math.huge })
+assert_eq(inf_cfg.socket_timeout_ms, 100, "math.huge socket_timeout_ms must fall back to default")
+local frac_cfg = config.apply({ no_mappings = true, socket_timeout_ms = 0.5 })
+assert_eq(frac_cfg.socket_timeout_ms, 100, "sub-1ms socket_timeout_ms must fall back to default")
+assert_true(cfg_warns == 2, "identical validation warnings must be debounced once per key")
+vim.notify = orig_cfg_notify
+pass("config validation guards NaN/Inf/sub-1ms/booleans and debounces warnings")
 
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
@@ -401,6 +433,160 @@ else
   assert_eq(notify_count, 1, "notify_once should emit warning only once per error key")
   assert_true(herdr_tui.get_last_error() ~= nil, "last_error should be recorded for :checkhealth")
   pass("fallback error debounce (notify_once) + last_error recording without E5560")
+
+  -- 7f. Tier 2 bin/herdr-nav --focus-only fallback integration (covers both C99 and sh-mode)
+  reset_state()
+  local t2_dir = vim.fn.tempname()
+  vim.fn.mkdir(t2_dir, "p")
+  local ok_t2, err_t2 = pcall(function()
+    local t2_doc = t2_dir .. "/tier2.txt"
+    local t2_log = t2_dir .. "/herdr.log"
+    local t2_bin = t2_dir .. "/herdr"
+    vim.fn.writefile({ "before" }, t2_doc)
+    vim.fn.writefile({
+      "#!/bin/sh",
+      string.format('printf "%%s\\n" "$*" >> "%s"', t2_log),
+      'printf \'{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true}}}\\n\'',
+    }, t2_bin)
+    vim.fn.setfperm(t2_bin, "rwxr-xr-x")
+
+    vim.cmd("edit " .. vim.fn.fnameescape(t2_doc))
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "saved-via-tier2" })
+    vim.env.HERDR_PANE_ID = "w1:p1"
+    vim.env.HERDR_SOCKET_PATH = t2_dir .. "/missing.sock"
+    vim.env.HERDR_BIN_PATH = t2_bin
+    init.setup({ no_mappings = true, zoom_behavior = "preserve", save_on_switch = "update" })
+    navigator.navigate("right")
+    assert_true(
+      vim.wait(2000, function()
+        return not herdr_tui.is_in_flight() and not vim.bo.modified
+      end, 10),
+      "Tier 2 bin/herdr-nav fallback should complete and save modified buffer"
+    )
+    local t2_calls = vim.fn.readfile(t2_log)
+    assert_eq(#t2_calls, 1, "mock herdr should be called exactly once")
+    assert_eq(t2_calls[1], "pane focus --direction right --pane w1:p1", "exact focus args required")
+    assert_eq(vim.fn.readfile(t2_doc)[1], "saved-via-tier2", "Tier 2 changed=true should save file")
+  end)
+  clear_env()
+  vim.fn.delete(t2_dir, "rf")
+  if not ok_t2 then
+    error(err_t2, 0)
+  end
+  pass("Tier 2 bin/herdr-nav --focus-only fallback + save_on_switch")
+
+  -- 7g. Tier 2 non-zero exit falls back to Tier 3 CLI without E5560 fast-event crash
+  reset_state()
+  local t3_dir = vim.fn.tempname()
+  vim.fn.mkdir(t3_dir, "p")
+  local orig_resolve_t3 = herdr_tui.resolve_router_bin
+  local ok_t3, err_t3 = pcall(function()
+    local bad_router = t3_dir .. "/bad-router"
+    local t3_log = t3_dir .. "/herdr.log"
+    local t3_bin = t3_dir .. "/herdr"
+    vim.fn.writefile({ "#!/bin/sh", "exit 1" }, bad_router)
+    vim.fn.setfperm(bad_router, "rwxr-xr-x")
+    vim.fn.writefile({
+      "#!/bin/sh",
+      string.format('printf "%%s\\n" "$*" >> "%s"', t3_log),
+      'printf \'{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true}}}\\n\'',
+    }, t3_bin)
+    vim.fn.setfperm(t3_bin, "rwxr-xr-x")
+
+    herdr_tui.resolve_router_bin = function()
+      return bad_router
+    end
+    vim.env.HERDR_PANE_ID = "w1:p1"
+    vim.env.HERDR_SOCKET_PATH = t3_dir .. "/missing.sock"
+    vim.env.HERDR_BIN_PATH = t3_bin
+    init.setup({ no_mappings = true, zoom_behavior = "preserve" })
+    local done_t3 = false
+    herdr_tui.navigate("left", config.get(), function(res)
+      assert_true(res and res.ok and res.changed, "Tier 3 fallback must succeed")
+      done_t3 = true
+    end)
+    assert_true(vim.wait(2000, function() return done_t3 end, 10), "Tier 2 -> Tier 3 fallback must settle")
+    local t3_calls = vim.fn.readfile(t3_log)
+    assert_eq(#t3_calls, 1, "Tier 3 CLI should be invoked once")
+    assert_eq(t3_calls[1], "pane focus --direction left --pane w1:p1", "Tier 3 focus args must match")
+  end)
+  herdr_tui.resolve_router_bin = orig_resolve_t3
+  clear_env()
+  vim.fn.delete(t3_dir, "rf")
+  if not ok_t3 then
+    error(err_t3, 0)
+  end
+  pass("Tier 2 failure falls back to Tier 3 CLI without E5560")
+
+  -- 7h. vim.system spawn failure (broken shebang ENOENT) must clear in_flight
+  reset_state()
+  local sp_dir = vim.fn.tempname()
+  vim.fn.mkdir(sp_dir, "p")
+  local orig_resolve_sp = herdr_tui.resolve_router_bin
+  local orig_path_sp = vim.env.PATH
+  local ok_sp, err_sp = pcall(function()
+    local broken_bin = sp_dir .. "/broken"
+    vim.fn.writefile({ "#!/nonexistent/herdr-nav-interp", "exit 0" }, broken_bin)
+    vim.fn.setfperm(broken_bin, "rwxr-xr-x")
+
+    herdr_tui.resolve_router_bin = function()
+      return broken_bin
+    end
+    vim.env.HERDR_PANE_ID = "w1:p1"
+    vim.env.HERDR_SOCKET_PATH = sp_dir .. "/missing.sock"
+    vim.env.HERDR_BIN_PATH = broken_bin
+    vim.env.PATH = "/nonexistent-empty-dir"
+    init.setup({ no_mappings = true, zoom_behavior = "preserve", notify_once = false })
+    local done_sp = false
+    local got_reason = nil
+    local orig_notify_sp = vim.notify
+    vim.notify = function() end
+    local ok_nav, nav_err = pcall(function()
+      herdr_tui.navigate("left", config.get(), function(res)
+        got_reason = res and res.reason or nil
+        done_sp = true
+      end)
+    end)
+    vim.wait(1000, function() return done_sp end, 10)
+    vim.notify = orig_notify_sp
+    assert_true(ok_nav, "navigate must not throw on spawn error: " .. tostring(nav_err))
+    assert_true(done_sp, "spawn failure must still invoke completion callback")
+    assert_eq(got_reason, "spawn_failed", "expected spawn_failed reason")
+    assert_eq(herdr_tui.is_in_flight(), false, "in_flight must be cleared after spawn failure")
+  end)
+  herdr_tui.resolve_router_bin = orig_resolve_sp
+  vim.env.PATH = orig_path_sp
+  clear_env()
+  vim.fn.delete(sp_dir, "rf")
+  if not ok_sp then
+    error(err_sp, 0)
+  end
+  pass("vim.system spawn failure clears in_flight without deadlock")
+
+  -- 7i. :checkhealth handles socket ping `result: null` (vim.NIL) without crash
+  reset_state()
+  local sp_h, _, _, stop_h = start_mock_server(function(req)
+    return { id = req.id, result = vim.NIL }
+  end)
+  local health_mod = require("herdr_navigator.health")
+  local orig_health = vim.health
+  local health_events = {}
+  vim.health = {
+    start = function() end,
+    ok = function(m) health_events[#health_events + 1] = "ok:" .. tostring(m) end,
+    info = function(m) health_events[#health_events + 1] = "info:" .. tostring(m) end,
+    warn = function(m) health_events[#health_events + 1] = "warn:" .. tostring(m) end,
+    error = function(m) health_events[#health_events + 1] = "error:" .. tostring(m) end,
+  }
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp_h
+  local ok_hc, hc_err = pcall(health_mod.check)
+  vim.health = orig_health
+  clear_env()
+  stop_h()
+  assert_true(ok_hc, "health.check must not crash on result:null: " .. tostring(hc_err))
+  assert_true(#health_events > 0, "health.check should emit diagnostics")
+  pass("health.check handles result:null (vim.NIL) without crash")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
