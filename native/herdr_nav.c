@@ -851,7 +851,7 @@ static int detect_and_forward_key(const char *sock_path, const char *pane_id,
         fprintf(stderr, "herdr-nav: failed to compile built-in regex\n");
         return 1;
     }
-    ParseResult pr;
+    static ParseResult pr;
     bool parsed = parse_herdr_json(resp, &matcher, &pr);
     matcher_free(&matcher);
 
@@ -888,7 +888,7 @@ static int detect_and_forward_key(const char *sock_path, const char *pane_id,
     if (!sock_rpc(sock_path, req, resp, resp_cap)) {
         exec_sh_fallback(argv, "socket RPC failed for pane.send_keys");
     }
-    ParseResult send_pr;
+    static ParseResult send_pr;
     if (!parse_herdr_json(resp, NULL, &send_pr) || send_pr.has_error) {
         fprintf(stderr, "herdr-nav: pane.send_keys error: %s\n", resp);
         return 1;
@@ -916,7 +916,7 @@ static int handle_zoom_before_focus(const char *sock_path, const char *pane_id,
         exec_sh_fallback(argv, "socket RPC failed for pane.layout");
     }
 
-    ParseResult layout_pr;
+    static ParseResult layout_pr;
     if (parse_herdr_json(resp, NULL, &layout_pr) && !layout_pr.has_error &&
         layout_pr.has_zoomed && layout_pr.zoomed) {
         if (strcmp(opts->zoom_mode, "disable") == 0) {
@@ -1005,6 +1005,49 @@ static const char *find_wrap_target(const ParseResult *pr, const char *dir, cons
     return (chosen != NULL) ? chosen->pane_id : NULL;
 }
 
+static bool try_wrap_focus(const char *sock_path, const char *pane_id,
+                           const CliOptions *opts, const ParseResult *focus_pr,
+                           char *req, size_t req_cap) {
+    if (strcmp(opts->at_edge, "wrap") != 0 ||
+        focus_pr->focus_changed ||
+        strcmp(focus_pr->focus_reason, "no_neighbor") != 0) {
+        return false;
+    }
+    const char *target = find_wrap_target(focus_pr, opts->direction, pane_id);
+    if (target == NULL) {
+        return false;
+    }
+
+    size_t pos = 0;
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"6\",\"method\":\"pane.focus\",\"params\":{\"pane_id\":") ||
+        !append_json_string(req, req_cap, &pos, target) ||
+        !append_raw(req, req_cap, &pos, "}}\n")) {
+        return false;
+    }
+
+    static char wrap_resp[MAX_RESP_BYTES];
+    static ParseResult wrap_pr;
+    if (!sock_rpc(sock_path, req, wrap_resp, sizeof(wrap_resp)) ||
+        !parse_herdr_json(wrap_resp, NULL, &wrap_pr) ||
+        wrap_pr.has_error) {
+        return false;
+    }
+
+    if (opts->focus_only) {
+        static char out[4096];
+        size_t opos = 0;
+        if (append_raw(out, sizeof(out), &opos,
+                       "{\"result\":{\"type\":\"pane_focus_direction\",\"focus\":{\"changed\":true,\"focused_pane_id\":") &&
+            append_json_string(out, sizeof(out), &opos, target) &&
+            append_raw(out, sizeof(out), &opos, ",\"wrapped\":true}}}")) {
+            printf("%s\n", out);
+        } else {
+            printf("{\"result\":{\"type\":\"pane_focus_direction\",\"focus\":{\"changed\":true,\"wrapped\":true}}}\n");
+        }
+    }
+    return true;
+}
+
 static int focus_neighbor(const char *sock_path, const char *pane_id,
                           const CliOptions *opts, char **argv,
                           char *req, size_t req_cap,
@@ -1029,35 +1072,8 @@ static int focus_neighbor(const char *sock_path, const char *pane_id,
         return 1;
     }
 
-    if (strcmp(opts->at_edge, "wrap") == 0 &&
-        !focus_pr.focus_changed &&
-        strcmp(focus_pr.focus_reason, "no_neighbor") == 0) {
-        const char *target = find_wrap_target(&focus_pr, opts->direction, pane_id);
-        if (target != NULL) {
-            pos = 0;
-            if (append_raw(req, req_cap, &pos, "{\"id\":\"6\",\"method\":\"pane.focus\",\"params\":{\"pane_id\":") &&
-                append_json_string(req, req_cap, &pos, target) &&
-                append_raw(req, req_cap, &pos, "}}\n")) {
-                static char wrap_resp[MAX_RESP_BYTES];
-                if (sock_rpc(sock_path, req, wrap_resp, sizeof(wrap_resp))) {
-                    static ParseResult wrap_pr;
-                    if (parse_herdr_json(wrap_resp, NULL, &wrap_pr) && !wrap_pr.has_error) {
-                        if (opts->focus_only) {
-                            char out[MAX_REQ_BYTES];
-                            size_t opos = 0;
-                            if (append_raw(out, sizeof(out), &opos,
-                                           "{\"result\":{\"type\":\"pane_focus_direction\",\"focus\":{\"changed\":true,\"focused_pane_id\":") &&
-                                append_json_string(out, sizeof(out), &opos, target) &&
-                                append_raw(out, sizeof(out), &opos, ",\"wrapped\":true}}}")) {
-                                printf("%s\n", out);
-                                return 0;
-                            }
-                        }
-                        return 0;
-                    }
-                }
-            }
-        }
+    if (try_wrap_focus(sock_path, pane_id, opts, &focus_pr, req, req_cap)) {
+        return 0;
     }
 
     if (opts->focus_only) {

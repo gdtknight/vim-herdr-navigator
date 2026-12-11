@@ -307,6 +307,7 @@ parse_json_awk() {
     } else if (mode == "zoom") {
       printf "%s\n", (zoomed ? "ZOOMED" : "UNZOOMED")
     } else if (mode == "focus") {
+      gsub(/[ \t\r\n]+/, "_", focus_reason)
       printf "%d %s %s\n", focus_changed, focus_reason, focus_pane
     }
   }
