@@ -393,6 +393,75 @@ endwhile
         print("[PASS] vim-socket: Tier 3 CLI fallback enforces zoom_behavior=disable and unzoom")
 
 
+def test_06_vim_socket_immediate_close_recovers_cleanly() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "eof.sock"
+        log_file = Path(td) / "calls.log"
+        mock_herdr = Path(td) / "herdr"
+        mock_herdr.write_text(
+            f"""#!/bin/sh
+echo "$@" >> "{log_file}"
+printf '{{"id":"f","result":{{"type":"pane_focus_direction","focus":{{"changed":true}}}}}}\\n'
+""",
+            encoding="utf-8",
+        )
+        mock_herdr.chmod(0o755)
+
+        unbuilt_rtp = Path(td) / "rtp"
+        unbuilt_rtp.mkdir()
+        (unbuilt_rtp / "plugin").symlink_to(ROOT / "plugin")
+        (unbuilt_rtp / "autoload").symlink_to(ROOT / "autoload")
+
+        stop_evt = threading.Event()
+        srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv_sock.bind(str(sock))
+        srv_sock.listen(4)
+        srv_sock.settimeout(0.1)
+
+        def accept_and_close() -> None:
+            while not stop_evt.is_set():
+                try:
+                    conn, _ = srv_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                conn.close()
+
+        t = threading.Thread(target=accept_and_close, daemon=True)
+        t.start()
+        try:
+            marker = Path(td) / "in_flight.txt"
+            script = f"""
+let g:herdr_navigator_zoom_behavior = 'preserve'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight())], '{marker}')
+"""
+            proc = run_vim_script(
+                script,
+                {
+                    "HERDR_PANE_ID": "w1:p1",
+                    "HERDR_SOCKET_PATH": str(sock),
+                    "HERDR_BIN_PATH": str(mock_herdr),
+                },
+                rtp_root=unbuilt_rtp,
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert marker.read_text(encoding="utf-8").strip() == "0", "in_flight must clear on immediate EOF"
+            calls = log_file.read_text(encoding="utf-8").strip().splitlines()
+            assert calls == ["pane focus --direction left --pane w1:p1"], calls
+            print("[PASS] vim-socket: immediate server close recovers cleanly without E906 or in_flight leak")
+        finally:
+            stop_evt.set()
+            srv_sock.close()
+            t.join(timeout=2)
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -411,7 +480,8 @@ def main() -> None:
     test_03_vim_tier2_fallback_when_socket_unavailable()
     test_04_vim_socket_hang_timeout_recovers_in_flight()
     test_05_vim_tier3_cli_zoom_disable_and_unzoom()
-    print("[OK] All 5 Classic Vim socket integration tests passed.")
+    test_06_vim_socket_immediate_close_recovers_cleanly()
+    print("[OK] All 6 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":

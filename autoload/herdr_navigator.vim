@@ -322,7 +322,16 @@ function! s:socket_rpc(sock_path, req_dict, on_result, on_fail) abort
   if has('timers')
     let l:st.timer = timer_start(l:timeout_ms, {tid -> s:handle_rpc_timeout(l:st, l:ch, a:on_fail)})
   endif
-  call ch_sendraw(l:ch, json_encode(a:req_dict) . "\n")
+  try
+    call ch_sendraw(l:ch, json_encode(a:req_dict) . "\n")
+  catch
+    if !l:st.settled
+      let l:st.settled = 1
+      call s:cancel_rpc_timer(l:st)
+      silent! call ch_close(l:ch)
+      call a:on_fail('socket send failed')
+    endif
+  endtry
 endfunction
 
 " Tier 3: Stale-safe herdr CLI fallback
@@ -335,13 +344,36 @@ function! s:handle_cli_exit(ctx, out, status) abort
   endif
 endfunction
 
+function! s:maybe_finish_job(st, on_done) abort
+  if !a:st.done && a:st.exited && a:st.closed
+    let a:st.done = 1
+    call a:on_done(a:st.out, a:st.status)
+  endif
+endfunction
+
+function! s:on_job_close(st, on_done) abort
+  let a:st.closed = 1
+  call s:maybe_finish_job(a:st, a:on_done)
+endfunction
+
+function! s:on_job_exit(st, status, on_done) abort
+  let a:st.exited = 1
+  let a:st.status = a:status
+  call s:maybe_finish_job(a:st, a:on_done)
+endfunction
+
 function! s:run_cli_cmd(cmd, on_done) abort
   if has('job')
-    let l:out = []
-    call job_start(a:cmd, {
-          \ 'out_cb': {ch, msg -> add(l:out, msg)},
-          \ 'exit_cb': {job, status -> a:on_done(l:out, status)},
+    let l:st = {'out': [], 'closed': 0, 'exited': 0, 'status': 0, 'done': 0}
+    let l:job = job_start(a:cmd, {
+          \ 'out_cb': {ch, msg -> add(l:st.out, msg)},
+          \ 'close_cb': {ch -> s:on_job_close(l:st, a:on_done)},
+          \ 'exit_cb': {job, status -> s:on_job_exit(l:st, status, a:on_done)},
           \ })
+    if job_status(l:job) ==# 'fail' && !l:st.done
+      let l:st.done = 1
+      call a:on_done([], 1)
+    endif
   else
     let l:res = system(join(map(copy(a:cmd), 'shellescape(v:val)'), ' '))
     call a:on_done([l:res], v:shell_error)
@@ -401,20 +433,8 @@ function! s:run_router_or_cli(ctx) abort
   let l:router_bin = s:resolve_router_bin()
   if !empty(l:router_bin)
     let l:cmd = [l:router_bin, '--focus-only', '--zoom', a:ctx.zoom, a:ctx.dir]
-    if has('job')
-      let l:out = []
-      call job_start(l:cmd, {
-            \ 'out_cb': {ch, msg -> add(l:out, msg)},
-            \ 'exit_cb': {job, status -> s:handle_router_exit(a:ctx, l:out, status)},
-            \ })
-      return
-    else
-      let l:res = system(join(map(copy(l:cmd), 'shellescape(v:val)'), ' '))
-      if v:shell_error == 0
-        call s:finish_nav(a:ctx, s:parse_focus_changed(l:res))
-        return
-      endif
-    endif
+    call s:run_cli_cmd(l:cmd, {out, status -> s:handle_router_exit(a:ctx, out, status)})
+    return
   endif
   call s:run_herdr_cli(a:ctx)
 endfunction
