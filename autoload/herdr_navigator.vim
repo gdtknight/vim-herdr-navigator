@@ -549,8 +549,11 @@ function! s:handle_cli_wrap_step(herdr_bin, ctx, cur_pane, steps, moved_any, out
     call s:finish_nav(a:ctx, a:moved_any, a:moved_any ? '' : 'no_neighbor')
     return
   endif
-  let l:next_pane = !empty(l:info.focused_pane_id) ? l:info.focused_pane_id : a:cur_pane
-  call s:wrap_cli_opposite(a:herdr_bin, a:ctx, l:next_pane, a:steps + 1, 1)
+  if empty(l:info.focused_pane_id) || l:info.focused_pane_id ==# a:cur_pane
+    call s:finish_nav(a:ctx, 1, '')
+    return
+  endif
+  call s:wrap_cli_opposite(a:herdr_bin, a:ctx, l:info.focused_pane_id, a:steps + 1, 1)
 endfunction
 
 function! s:wrap_cli_opposite(herdr_bin, ctx, cur_pane, steps, moved_any) abort
@@ -847,24 +850,54 @@ function! herdr_navigator#navigate(dir, ...) abort
   return 1
 endfunction
 
+function! s:escape_toml_string(str) abort
+  let l:s = substitute(a:str, '\\', '\\\\', 'g')
+  let l:s = substitute(l:s, '"', '\\"', 'g')
+  let l:s = substitute(l:s, "\r", '\\r', 'g')
+  let l:s = substitute(l:s, "\n", '\\n', 'g')
+  let l:s = substitute(l:s, "\t", '\\t', 'g')
+  return l:s
+endfunction
+
+function! s:sanitize_comment(str) abort
+  return substitute(a:str, '[\r\n]\+', ' ', 'g')
+endfunction
+
+function! s:shell_quote(arg) abort
+  if !empty(a:arg) && a:arg =~# '^[A-Za-z0-9_./+:-]\+$'
+    return a:arg
+  endif
+  return "'" . substitute(a:arg, "'", "'\\\\''", 'g') . "'"
+endfunction
+
 function! s:vim_key_to_herdr_key(lhs) abort
   if type(a:lhs) != v:t_string || empty(a:lhs)
     return ''
   endif
   if a:lhs[0] !=# '<' || a:lhs[len(a:lhs) - 1] !=# '>'
-    return len(a:lhs) == 1 ? tolower(a:lhs) : ''
+    return a:lhs =~# '^[A-Za-z0-9,.:/_=-]$' ? tolower(a:lhs) : ''
   endif
   let l:rest = strpart(a:lhs, 1, len(a:lhs) - 2)
+  if l:rest =~# '[<>]'
+    return ''
+  endif
   let l:mod_map = {'c': 'ctrl', 'a': 'alt', 'm': 'alt', 's': 'shift'}
   let l:mods = []
   while l:rest =~# '^[CcAaMmSs]-.\+$'
     call add(l:mods, l:mod_map[tolower(l:rest[0])])
     let l:rest = strpart(l:rest, 2)
   endwhile
-  if empty(l:mods)
-    return l:rest =~# '^[A-Za-z0-9]\+$' ? tolower(l:rest) : ''
+  let l:low_rest = tolower(l:rest)
+  if l:low_rest ==# 'leader' || l:low_rest ==# 'localleader'
+    return ''
   endif
-  call add(l:mods, tolower(l:rest))
+  if empty(l:mods)
+    return l:rest =~# '^[A-Za-z][A-Za-z0-9]*$' ? l:low_rest : ''
+  endif
+  if l:rest !~# '^[A-Za-z0-9,.:/_=-]$' && l:rest !~# '^[A-Za-z][A-Za-z0-9]*$'
+    return ''
+  endif
+  call add(l:mods, l:low_rest)
   return join(l:mods, '+')
 endfunction
 
@@ -892,6 +925,8 @@ function! herdr_navigator#config_snippet() abort
   endfor
 
   let l:edge_flag = l:at_edge ==# 'wrap' ? ' --at-edge wrap' : ''
+  let l:nav_bin_sh = s:shell_quote(s:plugin_root . '/bin/herdr-nav')
+  let l:root_sh = s:sanitize_comment(s:shell_quote(s:plugin_root))
   if l:has_custom
     let l:lines = [
           \ '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
@@ -900,20 +935,23 @@ function! herdr_navigator#config_snippet() abort
     for l:dir in l:dirs
       if has_key(l:resolved, l:dir)
         let l:hk = l:resolved[l:dir]
+        let l:cmd = l:nav_bin_sh . ' --key ' . s:shell_quote(l:hk) . l:edge_flag . ' ' . l:dir
         call extend(l:lines, [
               \ '[[keys.command]]',
-              \ 'key = "' . l:hk . '"',
+              \ 'key = "' . s:escape_toml_string(l:hk) . '"',
               \ 'type = "shell"',
-              \ 'command = "' . s:plugin_root . '/bin/herdr-nav --key ' . l:hk . l:edge_flag . ' ' . l:dir . '"',
+              \ 'command = "' . s:escape_toml_string(l:cmd) . '"',
               \ '',
               \ ])
       elseif has_key(l:unmapped, l:dir)
+        let l:safe_raw = s:sanitize_comment(l:unmapped[l:dir])
+        let l:tmpl_cmd = s:sanitize_comment(s:escape_toml_string(l:nav_bin_sh . ' --key <herdr-key>' . l:edge_flag . ' ' . l:dir))
         call extend(l:lines, [
-              \ "# WARNING: '" . l:unmapped[l:dir] . "' (" . l:dir . ') could not be mapped to a Herdr key automatically; replace <herdr-key>:',
+              \ "# WARNING: '" . l:safe_raw . "' (" . l:dir . ') could not be mapped to a Herdr key automatically; replace <herdr-key>:',
               \ '# [[keys.command]]',
               \ '# key = "<herdr-key>"',
               \ '# type = "shell"',
-              \ '# command = "' . s:plugin_root . '/bin/herdr-nav --key <herdr-key>' . l:edge_flag . ' ' . l:dir . '"',
+              \ '# command = "' . l:tmpl_cmd . '"',
               \ '',
               \ ])
       endif
@@ -924,7 +962,7 @@ function! herdr_navigator#config_snippet() abort
   let l:lines = [
         \ '# Option 1 (Recommended): herdr plugin link + plugin_action',
         \ '# Run once:',
-        \ '#   herdr plugin link ' . s:plugin_root,
+        \ '#   herdr plugin link ' . l:root_sh,
         \ '# Then add to ~/.config/herdr/config.toml:',
         \ ]
   if l:at_edge ==# 'wrap'
@@ -935,16 +973,17 @@ function! herdr_navigator#config_snippet() abort
     if has_key(l:resolved, l:dir)
       call extend(l:lines, [
             \ '[[keys.command]]',
-            \ 'key = "' . l:resolved[l:dir] . '"',
+            \ 'key = "' . s:escape_toml_string(l:resolved[l:dir]) . '"',
             \ 'type = "plugin_action"',
             \ 'command = "vim-herdr-navigator.' . l:dir . '"',
             \ '',
             \ ])
     endif
   endfor
+  let l:opt2_cmd = s:sanitize_comment(s:escape_toml_string(l:nav_bin_sh . l:edge_flag . ' left'))
   call extend(l:lines, [
         \ '# Option 2 (Alternative): direct shell binding without `herdr plugin link`',
-        \ '# command = "' . s:plugin_root . '/bin/herdr-nav' . l:edge_flag . ' left" (with type = "shell")',
+        \ '# command = "' . l:opt2_cmd . '" (with type = "shell")',
         \ ])
   return join(l:lines, "\n")
 endfunction

@@ -17,13 +17,40 @@ local MOD_MAP = {
   s = "shift",
 }
 
+local function escape_toml_string(str)
+  return tostring(str)
+    :gsub("\\", "\\\\")
+    :gsub('"', '\\"')
+    :gsub("\r", "\\r")
+    :gsub("\n", "\\n")
+    :gsub("\t", "\\t")
+end
+
+local function sanitize_comment(str)
+  return tostring(str):gsub("[\r\n]+", " ")
+end
+
+local function shell_quote(arg)
+  local s = tostring(arg)
+  if s ~= "" and s:match("^[A-Za-z0-9_./+:-]+$") then
+    return s
+  end
+  return "'" .. s:gsub("'", "'\\''") .. "'"
+end
+
 local function vim_key_to_herdr_key(lhs)
   if type(lhs) ~= "string" or lhs == "" then
     return nil
   end
   local inner = lhs:match("^<(.+)>$")
   if not inner then
-    return #lhs == 1 and lhs:lower() or nil
+    if lhs:match("^[A-Za-z0-9,.:/_=-]$") then
+      return lhs:lower()
+    end
+    return nil
+  end
+  if inner:find("[<>]") then
+    return nil
   end
   local mods = {}
   local rest = inner
@@ -35,13 +62,20 @@ local function vim_key_to_herdr_key(lhs)
     mods[#mods + 1] = MOD_MAP[m_raw:lower()]
     rest = tail
   end
+  local low_rest = rest:lower()
+  if low_rest == "leader" or low_rest == "localleader" then
+    return nil
+  end
   if #mods == 0 then
-    if rest:match("^[A-Za-z0-9]+$") then
-      return rest:lower()
+    if rest:match("^[A-Za-z][A-Za-z0-9]*$") then
+      return low_rest
     end
     return nil
   end
-  mods[#mods + 1] = rest:lower()
+  if not (rest:match("^[A-Za-z0-9,.:/_=-]$") or rest:match("^[A-Za-z][A-Za-z0-9]*$")) then
+    return nil
+  end
+  mods[#mods + 1] = low_rest
   return table.concat(mods, "+")
 end
 
@@ -134,6 +168,8 @@ function M.config_snippet()
   end
 
   local at_edge_flag = cfg.at_edge == "wrap" and " --at-edge wrap" or ""
+  local nav_bin_sh = shell_quote(root .. "/bin/herdr-nav")
+  local root_sh = sanitize_comment(shell_quote(root))
   if has_custom_keys then
     local lines = {
       '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
@@ -143,26 +179,26 @@ function M.config_snippet()
       local hk = resolved_keys[dir]
       local raw_unmapped = unmapped_keys[dir]
       if hk then
+        local cmd = string.format("%s --key %s%s %s", nav_bin_sh, shell_quote(hk), at_edge_flag, dir)
         lines[#lines + 1] = "[[keys.command]]"
-        lines[#lines + 1] = string.format('key = "%s"', hk)
+        lines[#lines + 1] = string.format('key = "%s"', escape_toml_string(hk))
         lines[#lines + 1] = 'type = "shell"'
-        lines[#lines + 1] = string.format('command = "%s/bin/herdr-nav --key %s%s %s"', root, hk, at_edge_flag, dir)
+        lines[#lines + 1] = string.format('command = "%s"', escape_toml_string(cmd))
         lines[#lines + 1] = ""
       elseif raw_unmapped then
+        local safe_raw = sanitize_comment(raw_unmapped)
+        local tmpl_cmd = sanitize_comment(
+          escape_toml_string(string.format("%s --key <herdr-key>%s %s", nav_bin_sh, at_edge_flag, dir))
+        )
         lines[#lines + 1] = string.format(
           "# WARNING: '%s' (%s) could not be mapped to a Herdr key automatically; replace <herdr-key>:",
-          raw_unmapped,
+          safe_raw,
           dir
         )
         lines[#lines + 1] = "# [[keys.command]]"
         lines[#lines + 1] = '# key = "<herdr-key>"'
         lines[#lines + 1] = '# type = "shell"'
-        lines[#lines + 1] = string.format(
-          '# command = "%s/bin/herdr-nav --key <herdr-key>%s %s"',
-          root,
-          at_edge_flag,
-          dir
-        )
+        lines[#lines + 1] = string.format('# command = "%s"', tmpl_cmd)
         lines[#lines + 1] = ""
       end
     end
@@ -172,7 +208,7 @@ function M.config_snippet()
   local lines = {
     "# Option 1 (Recommended): herdr plugin link + plugin_action",
     "# Run once:",
-    "#   herdr plugin link " .. root,
+    "#   herdr plugin link " .. root_sh,
     "# Then add to ~/.config/herdr/config.toml:",
   }
   if cfg.at_edge == "wrap" then
@@ -183,14 +219,17 @@ function M.config_snippet()
     local hk = resolved_keys[dir]
     if hk then
       lines[#lines + 1] = "[[keys.command]]"
-      lines[#lines + 1] = string.format('key = "%s"', hk)
+      lines[#lines + 1] = string.format('key = "%s"', escape_toml_string(hk))
       lines[#lines + 1] = 'type = "plugin_action"'
       lines[#lines + 1] = string.format('command = "vim-herdr-navigator.%s"', dir)
       lines[#lines + 1] = ""
     end
   end
+  local opt2_cmd = sanitize_comment(
+    escape_toml_string(string.format("%s%s left", nav_bin_sh, at_edge_flag))
+  )
   lines[#lines + 1] = "# Option 2 (Alternative): direct shell binding without `herdr plugin link`"
-  lines[#lines + 1] = string.format('# command = "%s/bin/herdr-nav%s left" (with type = "shell")', root, at_edge_flag)
+  lines[#lines + 1] = string.format('# command = "%s" (with type = "shell")', opt2_cmd)
   return table.concat(lines, "\n")
 end
 

@@ -43,6 +43,15 @@ if [ "$1" = "pane" ] && [ "$2" = "zoom" ]; then
   exit 0
 fi
 if [ "$1" = "pane" ] && [ "$2" = "focus" ]; then
+  if [ "${MOCK_WRAP_STALL:-0}" = "1" ]; then
+    dir_arg="$4"
+    if [ "$dir_arg" = "left" ]; then
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":false,"reason":"no_neighbor","focused_pane_id":"w1:p1"}}}\n'
+    else
+      printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true,"focused_pane_id":"w1:p1"}}}\n'
+    fi
+    exit 0
+  fi
   if [ "${MOCK_WRAP_SIM:-0}" = "1" ]; then
     # 3-pane horizontal strip: w1:p1 <-> w1:p2 <-> w1:p3
     dir_arg="$4"
@@ -248,4 +257,19 @@ case "$out" in
 esac
 pass "--at-edge wrap steps opposite direction to far edge pane"
 
-printf '[OK] All 13 POSIX sh fallback router tests passed.\n'
+# 14. --at-edge wrap stops early when focused_pane_id does not advance
+reset_log
+out=$(
+  MOCK_LOG="$LOG_FILE" MOCK_WRAP_STALL=1 \
+  HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --at-edge wrap left
+)
+call_count=$(wc -l < "$LOG_FILE" | tr -d ' ')
+[ "$call_count" = "2" ] || fail "expected 2 focus calls on non-advancing wrap, got $call_count"
+case "$out" in
+  *'"changed":true'*) ;;
+  *) fail "expected changed=true on wrap stall early exit: $out" ;;
+esac
+pass "--at-edge wrap exits early when focused_pane_id is unchanged"
+
+printf '[OK] All 14 POSIX sh fallback router tests passed.\n'

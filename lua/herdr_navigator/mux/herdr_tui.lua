@@ -306,9 +306,12 @@ local function run_herdr_cli_fallback(dir, pane_id, cfg, complete)
           complete({ ok = true, changed = moved_any, reason = moved_any and nil or "no_neighbor" })
           return
         end
-        local next_id = (type(next_pane) == "string" and next_pane ~= "") and next_pane or cur_pane
+        if type(next_pane) ~= "string" or next_pane == "" or next_pane == cur_pane then
+          complete({ ok = true, changed = true, reason = nil })
+          return
+        end
         vim.schedule(function()
-          wrap_cli_opposite(next_id, steps + 1, true)
+          wrap_cli_opposite(next_pane, steps + 1, true)
         end)
       end
     )

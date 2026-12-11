@@ -413,9 +413,10 @@ if [ "$f_changed" = "0" ] && [ "$f_reason" = "no_neighbor" ]; then
       break
     fi
     last_ok="$w_out"
-    if [ -n "$w_pane" ]; then
-      cur_id="$w_pane"
+    if [ -z "$w_pane" ] || [ "$w_pane" = "$cur_id" ]; then
+      break
     fi
+    cur_id="$w_pane"
     steps=$((steps + 1))
   done
   if [ -n "$last_ok" ]; then

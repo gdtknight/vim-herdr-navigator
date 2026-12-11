@@ -316,6 +316,33 @@ assert_true(edge_snip:find('key = "ctrl+-"', 1, true) ~= nil, "<C--> must map to
 assert_true(edge_snip:find('key = "ctrl+shift+-"', 1, true) ~= nil, "<C-S--> must map to ctrl+shift+-")
 assert_true(edge_snip:find("WARNING: '<Leader>k'", 1, true) ~= nil, "unmapped key must emit warning comment")
 assert_true(edge_snip:find(" right", 1, true) == nil, "numeric 0 keymap must disable right direction")
+
+-- Regression: multi-key, TOML/shell unsafe keys, newline sanitization, and path quoting
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "<C-h><C-j>", down = "<C-\\>", up = ";", right = "bad\n[[evil]]" },
+})
+local safe_snip = init.config_snippet()
+assert_true(safe_snip:find("ctrl+h><c-j", 1, true) == nil, "multi-key <C-h><C-j> must not be emitted as Herdr key")
+assert_true(safe_snip:find('key = "ctrl+\\"', 1, true) == nil, "<C-\\> must not emit invalid TOML backslash")
+assert_true(safe_snip:find("--key ;", 1, true) == nil, "semicolon must not emit unquoted shell separator")
+assert_true(safe_snip:find("\n[[evil]]", 1, true) == nil, "newline in raw key must not break out of comment")
+assert_true(safe_snip:find("WARNING: 'bad [[evil]]'", 1, true) ~= nil, "newline in warning comment must be sanitized")
+
+local orig_plugin_root = config.plugin_root
+config.plugin_root = function()
+  return '/tmp/My "Dir"/it\'s/repo'
+end
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "<A-h>", down = false, up = false, right = false },
+})
+local quoted_snip = init.config_snippet()
+config.plugin_root = orig_plugin_root
+assert_true(
+  quoted_snip:find([[command = "'/tmp/My \"Dir\"/it'\\''s/repo/bin/herdr-nav' --key alt+h left"]], 1, true) ~= nil,
+  "snippet must POSIX-quote and TOML-escape paths with spaces and quotes"
+)
 pass("custom keymaps registration and :HerdrNavigatorConfig auto-sync")
 
 -- 6g. Internal split wrap when at_edge='wrap' outside multiplexer

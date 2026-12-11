@@ -85,6 +85,14 @@ let s:hyphen_snip = herdr_navigator#config_snippet()
 call s:assert(stridx(s:hyphen_snip, 'key = "left"') >= 0, '<Left> must map to left')
 call s:assert(stridx(s:hyphen_snip, 'key = "ctrl+-"') >= 0, '<C--> must map to ctrl+-')
 call s:assert(stridx(s:hyphen_snip, 'key = "ctrl+shift+-"') >= 0, '<C-S--> must map to ctrl+shift+-')
+
+" TOML/shell unsafe keys (<C-\>, ;) must emit WARNING instead of broken TOML/shell
+let g:herdr_navigator_keymaps = {'left': '<C-\>', 'down': '<C-S-\>', 'up': ';', 'right': '?'}
+let s:unsafe_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:unsafe_snip, 'key = "ctrl+\"') < 0, '<C-\> must not emit invalid TOML backslash')
+call s:assert(stridx(s:unsafe_snip, '--key ;') < 0, '; must not emit unquoted shell command separator')
+call s:assert(stridx(s:unsafe_snip, "WARNING: '<C-\\>' (left)") >= 0, '<C-\> must emit warning comment')
+call s:assert(stridx(s:unsafe_snip, "WARNING: ';' (up)") >= 0, '; must emit warning comment')
 unlet g:herdr_navigator_keymaps
 
 " 7. Internal split wrap with g:herdr_navigator_at_edge = 'wrap'
