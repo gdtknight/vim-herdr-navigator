@@ -38,6 +38,7 @@ local function clear_env()
   vim.env.HERDR_PLUGIN_ROOT = nil
   vim.env.HERDR_NAV_PASSTHROUGH_RE = nil
   vim.env.HERDR_NAV_ZOOM_BEHAVIOR = nil
+  vim.env.HERDR_NAV_AT_EDGE = nil
   vim.env.TMUX = nil
 end
 
@@ -46,6 +47,8 @@ local function reset_state()
   config.reset_for_test()
   herdr_tui.reset_for_test()
   vim.g.herdr_navigator_no_mappings = nil
+  vim.g.herdr_navigator_keymaps = nil
+  vim.g.herdr_navigator_at_edge = nil
   vim.g.herdr_navigator_save_on_switch = nil
   vim.g.herdr_navigator_zoom_behavior = nil
   vim.g.herdr_navigator_mux_priority = nil
@@ -280,6 +283,97 @@ assert_eq(frac_cfg.socket_timeout_ms, 100, "sub-1ms socket_timeout_ms must fall 
 assert_true(cfg_warns == 2, "identical validation warnings must be debounced once per key")
 vim.notify = orig_cfg_notify
 pass("config validation guards NaN/Inf/sub-1ms/booleans and debounces warnings")
+
+-- 6f. Custom keymaps registration, per-direction disable, and config_snippet sync
+reset_state()
+pcall(vim.keymap.del, "n", "<A-h>")
+pcall(vim.keymap.del, "n", "<A-l>")
+pcall(vim.keymap.del, "n", "<C-l>")
+init.setup({
+  no_mappings = false,
+  at_edge = "wrap",
+  keymaps = { left = "<A-h>", down = "<A-j>", up = "<A-k>", right = false },
+})
+local ah_map = vim.fn.maparg("<A-h>", "n", false, true)
+assert_eq(ah_map.expr, 1, "custom <A-h> must be registered as expr mapping")
+assert_eq(vim.fn.maparg("<C-l>", "n"), "", "disabled right keymap must not bind <C-l>")
+local custom_snip = init.config_snippet()
+assert_true(custom_snip:find('key = "alt+h"', 1, true) ~= nil, "snippet must reflect alt+h")
+assert_true(custom_snip:find('type = "shell"', 1, true) ~= nil, "custom keymaps must emit type=shell")
+assert_true(custom_snip:find("--key alt+h --at-edge wrap left", 1, true) ~= nil, "snippet must pass --key and --at-edge")
+assert_true(custom_snip:find(" right", 1, true) == nil, "disabled right direction must be omitted from snippet")
+pcall(vim.keymap.del, "n", "<A-h>")
+pcall(vim.keymap.del, "n", "<A-j>")
+pcall(vim.keymap.del, "n", "<A-k>")
+
+-- Regression: hyphen keys (<C-->, <C-S-->) and unmapped custom keys (<Leader>h)
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "<C-->", down = "<C-S-->", up = "<Leader>k", right = 0 },
+})
+local edge_snip = init.config_snippet()
+assert_true(edge_snip:find('key = "ctrl+-"', 1, true) ~= nil, "<C--> must map to ctrl+-")
+assert_true(edge_snip:find('key = "ctrl+shift+-"', 1, true) ~= nil, "<C-S--> must map to ctrl+shift+-")
+assert_true(edge_snip:find("WARNING: '<Leader>k'", 1, true) ~= nil, "unmapped key must emit warning comment")
+assert_true(edge_snip:find(" right", 1, true) == nil, "numeric 0 keymap must disable right direction")
+
+-- Regression: multi-key, TOML/shell unsafe keys, newline sanitization, and path quoting
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "<C-h><C-j>", down = "<C-\\>", up = ";", right = "bad\n[[evil]]" },
+})
+local safe_snip = init.config_snippet()
+assert_true(safe_snip:find("ctrl+h><c-j", 1, true) == nil, "multi-key <C-h><C-j> must not be emitted as Herdr key")
+assert_true(safe_snip:find('key = "ctrl+\\"', 1, true) == nil, "<C-\\> must not emit invalid TOML backslash")
+assert_true(safe_snip:find("--key ;", 1, true) == nil, "semicolon must not emit unquoted shell separator")
+assert_true(safe_snip:find("\n[[evil]]", 1, true) == nil, "newline in raw key must not break out of comment")
+assert_true(safe_snip:find("WARNING: 'bad [[evil]]'", 1, true) ~= nil, "newline in warning comment must be sanitized")
+
+local orig_plugin_root = config.plugin_root
+config.plugin_root = function()
+  return '/tmp/My "Dir"/it\'s/repo'
+end
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "<A-h>", down = false, up = false, right = false },
+})
+local quoted_snip = init.config_snippet()
+config.plugin_root = orig_plugin_root
+assert_true(
+  quoted_snip:find([[command = "'/tmp/My \"Dir\"/it'\\''s/repo/bin/herdr-nav' --key alt+h left"]], 1, true) ~= nil,
+  "snippet must POSIX-quote and TOML-escape paths with spaces and quotes"
+)
+
+-- Regression: TOML basic strings and comments must escape/strip all control characters (\b, \f, ESC)
+config.plugin_root = function()
+  return "/tmp/dir\b\f\27repo"
+end
+init.setup({
+  no_mappings = true,
+  keymaps = { left = "\27[31m", down = "\b", up = "\f", right = "<A-h>" },
+})
+local ctrl_snip = init.config_snippet()
+config.plugin_root = orig_plugin_root
+assert_true(ctrl_snip:find("[\1-\8\11-\31\127]") == nil, "snippet must not contain raw control bytes")
+assert_true(ctrl_snip:find("\\b\\f\\u001b", 1, true) ~= nil, "TOML basic string must escape \\b, \\f, and \\u001b")
+pass("custom keymaps registration and :HerdrNavigatorConfig auto-sync")
+
+-- 6g. Internal split wrap when at_edge='wrap' outside multiplexer
+reset_state()
+init.setup({ no_mappings = true, at_edge = "wrap" })
+vim.cmd("vsplit")
+vim.cmd("vsplit")
+vim.cmd("999wincmd h")
+local leftmost_win = vim.api.nvim_get_current_win()
+vim.cmd("999wincmd l")
+local rightmost_win = vim.api.nvim_get_current_win()
+vim.api.nvim_set_current_win(leftmost_win)
+navigator.navigate("left")
+assert_true(
+  vim.wait(500, function() return vim.api.nvim_get_current_win() == rightmost_win end, 10),
+  "at_edge='wrap' at leftmost split should wrap to rightmost split"
+)
+pass("internal split wrap with at_edge='wrap'")
 
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
@@ -587,6 +681,55 @@ else
   assert_true(ok_hc, "health.check must not crash on result:null: " .. tostring(hc_err))
   assert_true(#health_events > 0, "health.check should emit diagnostics")
   pass("health.check handles result:null (vim.NIL) without crash")
+
+  -- 7j. vim.uv socket at_edge='wrap' focuses opposite overlapping pane via pane.focus
+  reset_state()
+  local tmp_w = vim.fn.tempname() .. ".txt"
+  vim.fn.writefile({ "before" }, tmp_w)
+  vim.cmd("edit " .. vim.fn.fnameescape(tmp_w))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "wrapped-save" })
+  local sp_w, reqs_w, _, stop_w = start_mock_server(function(req)
+    if req.method == "pane.focus_direction" then
+      return {
+        id = req.id,
+        result = {
+          type = "pane_focus_direction",
+          focus = {
+            changed = false,
+            reason = "no_neighbor",
+            source_pane_id = "w1:p1",
+            layout = {
+              zoomed = false,
+              focused_pane_id = "w1:p1",
+              panes = {
+                { pane_id = "w1:p1", focused = true, rect = { x = 0, y = 0, width = 40, height = 20 } },
+                { pane_id = "w1:p2", focused = false, rect = { x = 40, y = 0, width = 40, height = 20 } },
+                { pane_id = "w1:p3", focused = false, rect = { x = 80, y = 0, width = 40, height = 20 } },
+              },
+            },
+          },
+        },
+      }
+    elseif req.method == "pane.focus" then
+      return { id = req.id, result = { type = "ok" } }
+    end
+    return { id = req.id, result = { type = "ok" } }
+  end)
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp_w
+  init.setup({ no_mappings = true, at_edge = "wrap", save_on_switch = "update" })
+  navigator.navigate("left")
+  assert_true(
+    vim.wait(1000, function() return #reqs_w == 2 and not herdr_tui.is_in_flight() and not vim.bo.modified end, 10),
+    "at_edge='wrap' should call pane.focus and save modified buffer"
+  )
+  assert_eq(reqs_w[1].method, "pane.focus_direction")
+  assert_eq(reqs_w[2].method, "pane.focus")
+  assert_eq(reqs_w[2].params.pane_id, "w1:p3")
+  assert_eq(vim.fn.readfile(tmp_w)[1], "wrapped-save", "wrapped switch should trigger save_on_switch")
+  vim.fn.delete(tmp_w)
+  stop_w()
+  pass("vim.uv socket at_edge='wrap' calls pane.focus and saves buffer")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))

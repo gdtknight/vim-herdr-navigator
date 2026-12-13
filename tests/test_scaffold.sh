@@ -27,13 +27,20 @@ set -e
 [ "$rc" -eq 2 ] || fail "Expected exit 2 for invalid direction, got $rc"
 pass "Invalid direction rejected with exit 2"
 
-# 3. Verify invalid zoom mode returns exit code 2
+# 3. Verify invalid zoom and at-edge modes return exit code 2
 set +e
 ./bin/herdr-nav --zoom bogus left >/dev/null 2>&1
 rc=$?
 set -e
 [ "$rc" -eq 2 ] || fail "Expected exit 2 for invalid zoom mode, got $rc"
 pass "Invalid zoom mode rejected with exit 2"
+
+set +e
+./bin/herdr-nav --at-edge bogus left >/dev/null 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 2 ] || fail "Expected exit 2 for invalid at-edge mode, got $rc"
+pass "Invalid at-edge mode rejected with exit 2"
 
 # 4. Verify Makefile automatic POSIX sh fallback when CC is missing
 make clean >/dev/null

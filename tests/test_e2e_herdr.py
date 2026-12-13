@@ -104,6 +104,7 @@ default_shell = "/bin/sh"
             "HERDR_PLUGIN_ROOT",
             "HERDR_NAV_PASSTHROUGH_RE",
             "HERDR_NAV_ZOOM_BEHAVIOR",
+            "HERDR_NAV_AT_EDGE",
         ):
             env.pop(k, None)
 
@@ -283,6 +284,21 @@ vim.api.nvim_create_autocmd("VimEnter", {{
             assert lay_after["focused_pane_id"] == pane1
             assert lay_after["zoomed"] is False
             print("[PASS] e2e: real Herdr zoom_behavior=unzoom unzooms and shifts focus to pane1")
+
+            # 5. Real Herdr at_edge=wrap from leftmost pane1 -> wraps to rightmost pane2 via pane.focus
+            r_wrap = subprocess.run(
+                [str(ROUTER_BIN), "--focus-only", "--at-edge", "wrap", "left"],
+                env={**env, "HERDR_PANE_ID": pane1},
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            assert r_wrap.returncode == 0, r_wrap.stderr
+            wrap_json = json.loads(r_wrap.stdout.strip())
+            assert wrap_json["result"]["focus"]["changed"] is True, wrap_json
+            assert wrap_json["result"]["focus"]["focused_pane_id"] == pane2, wrap_json
+            assert get_focused_pane(sock_path, pane1) == pane2
+            print("[PASS] e2e: real Herdr --at-edge wrap wraps pane1 left -> pane2")
 
             print("[OK] All real Herdr E2E tests passed.")
         finally:

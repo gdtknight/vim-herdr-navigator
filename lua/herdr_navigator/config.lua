@@ -3,6 +3,8 @@ local M = {}
 local VALID_SAVE = { none = true, update = true, wall = true }
 local VALID_ZOOM = { preserve = true, disable = true, unzoom = true }
 local VALID_PRIORITY = { herdr_first = true, tmux_first = true }
+local VALID_AT_EDGE = { stop = true, wrap = true }
+local KEYMAP_DIRS = { "left", "down", "up", "right" }
 local BOOL_OPTIONS = {
   "no_mappings",
   "terminal_mode",
@@ -14,6 +16,13 @@ local BOOL_OPTIONS = {
 M.DEFAULTS = {
   no_mappings = false,
   terminal_mode = false,
+  keymaps = {
+    left = "<C-h>",
+    down = "<C-j>",
+    up = "<C-k>",
+    right = "<C-l>",
+  },
+  at_edge = "stop",
   save_on_switch = "none",
   zoom_behavior = "preserve",
   disable_in_floating_window = true,
@@ -56,6 +65,12 @@ local function read_globals()
   if vim.g.herdr_navigator_terminal_mode ~= nil then
     g.terminal_mode = vim.g.herdr_navigator_terminal_mode == 1 or vim.g.herdr_navigator_terminal_mode == true
   end
+  if type(vim.g.herdr_navigator_keymaps) == "table" then
+    g.keymaps = vim.g.herdr_navigator_keymaps
+  end
+  if vim.g.herdr_navigator_at_edge ~= nil then
+    g.at_edge = vim.g.herdr_navigator_at_edge
+  end
   if vim.g.herdr_navigator_save_on_switch ~= nil then
     g.save_on_switch = normalize_save_on_switch(vim.g.herdr_navigator_save_on_switch)
   end
@@ -91,12 +106,39 @@ local function is_valid_timeout_ms(v)
   return type(v) == "number" and v == v and v >= 1 and v < math.huge
 end
 
+local function validate_keymaps(raw)
+  if type(raw) ~= "table" then
+    warn_once("keymaps", "invalid keymaps; defaulting to <C-h/j/k/l>")
+    return vim.deepcopy(M.DEFAULTS.keymaps)
+  end
+  local out = {}
+  for _, dir in ipairs(KEYMAP_DIRS) do
+    local v = raw[dir]
+    if v == false or v == "" or v == 0 then
+      out[dir] = false
+    elseif type(v) == "string" then
+      out[dir] = v
+    elseif v == nil then
+      out[dir] = M.DEFAULTS.keymaps[dir]
+    else
+      warn_once("keymaps_" .. dir, "invalid keymaps." .. dir .. "; defaulting to " .. M.DEFAULTS.keymaps[dir])
+      out[dir] = M.DEFAULTS.keymaps[dir]
+    end
+  end
+  return out
+end
+
 local function validate(cfg)
   for _, key in ipairs(BOOL_OPTIONS) do
     if type(cfg[key]) ~= "boolean" then
       warn_once("bool_" .. key, "invalid " .. key .. "; defaulting to " .. tostring(M.DEFAULTS[key]))
       cfg[key] = M.DEFAULTS[key]
     end
+  end
+  cfg.keymaps = validate_keymaps(cfg.keymaps)
+  if not VALID_AT_EDGE[cfg.at_edge] then
+    warn_once("at_edge", "invalid at_edge; defaulting to 'stop'")
+    cfg.at_edge = "stop"
   end
   cfg.save_on_switch = normalize_save_on_switch(cfg.save_on_switch)
   if not VALID_SAVE[cfg.save_on_switch] then

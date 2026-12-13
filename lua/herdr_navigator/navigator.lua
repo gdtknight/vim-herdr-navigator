@@ -10,11 +10,18 @@ local WINCMD_MAP = {
   right = "l",
 }
 
-local DEFAULT_KEYS = {
-  { lhs = "<C-h>", dir = "left", desc = "Navigate left (vim/herdr)" },
-  { lhs = "<C-j>", dir = "down", desc = "Navigate down (vim/herdr)" },
-  { lhs = "<C-k>", dir = "up", desc = "Navigate up (vim/herdr)" },
-  { lhs = "<C-l>", dir = "right", desc = "Navigate right (vim/herdr)" },
+local OPPOSITE_WINCMD = {
+  left = "l",
+  down = "k",
+  up = "j",
+  right = "h",
+}
+
+local DIRECTION_META = {
+  { dir = "left", desc = "Navigate left (vim/herdr)" },
+  { dir = "down", desc = "Navigate down (vim/herdr)" },
+  { dir = "up", desc = "Navigate up (vim/herdr)" },
+  { dir = "right", desc = "Navigate right (vim/herdr)" },
 }
 
 local function list_contains(list, target)
@@ -93,6 +100,18 @@ local function maybe_restore_terminal(ctx, orig_win)
   end
 end
 
+local function wrap_internal_split(dir, orig_win)
+  local opp = OPPOSITE_WINCMD[dir]
+  if not opp then
+    return false
+  end
+  if not vim.api.nvim_win_is_valid(orig_win) or vim.api.nvim_get_current_win() ~= orig_win then
+    return false
+  end
+  pcall(vim.cmd, "999wincmd " .. opp)
+  return vim.api.nvim_get_current_win() ~= orig_win
+end
+
 function M.navigate(dir, ctx)
   local wincmd_char = WINCMD_MAP[dir]
   if not wincmd_char then
@@ -134,6 +153,11 @@ function M.navigate(dir, ctx)
         end
         return
       end
+      local can_internal_wrap = cfg.at_edge == "wrap"
+        and (not backend_name or (res and res.reason == "no_neighbor"))
+      if can_internal_wrap and wrap_internal_split(dir, orig_win) then
+        return
+      end
       maybe_restore_terminal(ctx, orig_win)
     end)
   end)
@@ -161,20 +185,24 @@ function M.register_mappings(cfg, only_unmapped)
     return
   end
 
-  for _, item in ipairs(DEFAULT_KEYS) do
-    local skip_n = only_unmapped and vim.fn.maparg(item.lhs, "n") ~= ""
-    if not skip_n then
-      vim.keymap.set("n", item.lhs, function()
-        return M.expr_map(item.dir, item.lhs)
-      end, { expr = true, remap = false, silent = true, desc = item.desc })
-    end
-
-    if cfg.terminal_mode then
-      local skip_t = only_unmapped and vim.fn.maparg(item.lhs, "t") ~= ""
-      if not skip_t then
-        vim.keymap.set("t", item.lhs, function()
-          return M.expr_map(item.dir, item.lhs, { from_terminal = true })
+  local keymaps = cfg.keymaps or config.DEFAULTS.keymaps
+  for _, item in ipairs(DIRECTION_META) do
+    local lhs = keymaps[item.dir]
+    if type(lhs) == "string" and lhs ~= "" then
+      local skip_n = only_unmapped and vim.fn.maparg(lhs, "n") ~= ""
+      if not skip_n then
+        vim.keymap.set("n", lhs, function()
+          return M.expr_map(item.dir, lhs)
         end, { expr = true, remap = false, silent = true, desc = item.desc })
+      end
+
+      if cfg.terminal_mode then
+        local skip_t = only_unmapped and vim.fn.maparg(lhs, "t") ~= ""
+        if not skip_t then
+          vim.keymap.set("t", lhs, function()
+            return M.expr_map(item.dir, lhs, { from_terminal = true })
+          end, { expr = true, remap = false, silent = true, desc = item.desc })
+        end
       end
     end
   end

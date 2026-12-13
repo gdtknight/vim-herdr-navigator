@@ -125,8 +125,10 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 
 | 옵션 | 기본값 | 설명 |
 | :--- | :--- | :--- |
-| `no_mappings` | `false` | `true` 시 기본 `<C-h/j/k/l>` 매핑 비활성화 |
-| `terminal_mode` | `false` | `true` 시 `:terminal` 모드에서도 `<C-h/j/k/l>` 이동 (외곽 경계 시 `startinsert` 자동 복귀) |
+| `no_mappings` | `false` | `true` 시 기본 매핑 등록 비활성화 |
+| `keymaps` | `{ left = "<C-h>", down = "<C-j>", up = "<C-k>", right = "<C-l>" }` | 방향별 커스텀 키바인딩 (`false`/`""`로 개별 비활성화 가능, `:HerdrNavigatorConfig` 자동 반영) |
+| `at_edge` | `"stop"` | 최외곽 경계 동작: `"stop"` \| `"wrap"` (반대편 끝 pane/split으로 순환 이동) |
+| `terminal_mode` | `false` | `true` 시 `:terminal` 모드에서도 이동 (외곽 경계 시 `startinsert` 자동 복귀) |
 | `save_on_switch` | `"none"` | 외부 pane 전환 성공(`changed == true`) 시 저장: `"none"` \| `"update"` \| `"wall"` |
 | `zoom_behavior` | `"preserve"` | Herdr pane zoom 상태 정책: `"preserve"` \| `"disable"` \| `"unzoom"` |
 | `disable_in_floating_window` | `true` | Floating Window(LSP hover, Lazy 등)에서 외부 위임 차단 |
@@ -140,6 +142,8 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 ### Classic Vim (`g:herdr_navigator_*`)
 
 - `g:herdr_navigator_no_mappings` (`0`)
+- `g:herdr_navigator_keymaps` (`{'left': '<C-h>', 'down': '<C-j>', 'up': '<C-k>', 'right': '<C-l>'}`)
+- `g:herdr_navigator_at_edge` (`'stop'` \| `'wrap'`)
 - `g:herdr_navigator_terminal_mode` (`0`)
 - `g:herdr_navigator_save_on_switch` (`'none'`, `0`/`1`/`2` 호환)
 - `g:herdr_navigator_zoom_behavior` (`'preserve'`)
@@ -154,7 +158,8 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 | 변수 | 기본값 | 설명 |
 | :--- | :--- | :--- |
 | `HERDR_NAV_ZOOM_BEHAVIOR` | `preserve` | 일반 셸/에이전트 pane에서의 줌 정책 (`preserve` \| `disable` \| `unzoom`) |
-| `HERDR_NAV_PASSTHROUGH_RE` | `""` | `Ctrl+h/j/k/l`을 자체 처리하는 비-Vim TUI 정규식 (예: `'^(lazygit\|k9s)$'`) |
+| `HERDR_NAV_AT_EDGE` | `stop` | 일반 셸/에이전트 pane에서의 최외곽 경계 동작 (`stop` \| `wrap`) |
+| `HERDR_NAV_PASSTHROUGH_RE` | `""` | 이동 키를 자체 처리하는 비-Vim TUI 정규식 (예: `'^(lazygit\|k9s)$'`) |
 
 ---
 

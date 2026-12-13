@@ -26,6 +26,7 @@
 #define MAX_REQ_BYTES 2048
 #define MAX_JSON_DEPTH 32
 #define MAX_STR_TOKEN 512
+#define MAX_LAYOUT_PANES 64
 #define SOCK_TIMEOUT_US 200000
 
 #ifndef PATH_MAX
@@ -47,6 +48,11 @@ static bool is_valid_zoom(const char *zoom) {
            strcmp(zoom, "unzoom") == 0;
 }
 
+static bool is_valid_at_edge(const char *mode) {
+    return strcmp(mode, "stop") == 0 ||
+           strcmp(mode, "wrap") == 0;
+}
+
 static const char *default_key_for_dir(const char *dir) {
     if (strcmp(dir, "left") == 0) return "ctrl+h";
     if (strcmp(dir, "down") == 0) return "ctrl+j";
@@ -57,7 +63,8 @@ static const char *default_key_for_dir(const char *dir) {
 static void print_usage(FILE *out) {
     fprintf(out,
             "Usage: herdr-nav [--focus-only] [--key <key>] "
-            "[--zoom <preserve|disable|unzoom>] <left|down|up|right>\n");
+            "[--zoom <preserve|disable|unzoom>] [--at-edge <stop|wrap>] "
+            "<left|down|up|right>\n");
 }
 
 /* ---------- Safe JSON String Escaping ---------- */
@@ -187,6 +194,19 @@ static bool matcher_test_candidate(const Matcher *m, const char *raw, bool strip
 /* ---------- Strict Path-Aware Recursive-Descent JSON Parser ---------- */
 
 typedef struct {
+    char pane_id[MAX_STR_TOKEN];
+    bool focused;
+    int x;
+    int y;
+    int width;
+    int height;
+    bool has_x;
+    bool has_y;
+    bool has_w;
+    bool has_h;
+} LayoutPane;
+
+typedef struct {
     const Matcher *matcher;
     bool has_error;
     bool process_matched;
@@ -194,6 +214,11 @@ typedef struct {
     char resolved_pane_id[MAX_STR_TOKEN];
     bool has_zoomed;
     bool zoomed;
+    bool focus_changed;
+    char focus_reason[MAX_STR_TOKEN];
+    char focus_source_pane_id[MAX_STR_TOKEN];
+    int pane_count;
+    LayoutPane panes[MAX_LAYOUT_PANES];
 } ParseResult;
 
 typedef struct {
@@ -201,6 +226,7 @@ typedef struct {
     size_t pos;
     int depth;
     const char *path[MAX_JSON_DEPTH];
+    int active_pane_idx;
     ParseResult *out;
 } JsonParser;
 
@@ -224,6 +250,15 @@ static bool jp_path_is3(const JsonParser *p, const char *k0, const char *k1, con
            p->path[2] && strcmp(p->path[2], k2) == 0;
 }
 
+static bool jp_path_is4(const JsonParser *p,
+                        const char *k0, const char *k1, const char *k2, const char *k3) {
+    return p->depth == 4 &&
+           p->path[0] && strcmp(p->path[0], k0) == 0 &&
+           p->path[1] && strcmp(p->path[1], k1) == 0 &&
+           p->path[2] && strcmp(p->path[2], k2) == 0 &&
+           p->path[3] && strcmp(p->path[3], k3) == 0;
+}
+
 static bool jp_path_is5(const JsonParser *p,
                         const char *k0, const char *k1, const char *k2,
                         const char *k3, const char *k4) {
@@ -233,6 +268,31 @@ static bool jp_path_is5(const JsonParser *p,
            p->path[2] && strcmp(p->path[2], k2) == 0 &&
            p->path[3] && strcmp(p->path[3], k3) == 0 &&
            p->path[4] && strcmp(p->path[4], k4) == 0;
+}
+
+static bool jp_path_is6(const JsonParser *p,
+                        const char *k0, const char *k1, const char *k2,
+                        const char *k3, const char *k4, const char *k5) {
+    return p->depth == 6 &&
+           p->path[0] && strcmp(p->path[0], k0) == 0 &&
+           p->path[1] && strcmp(p->path[1], k1) == 0 &&
+           p->path[2] && strcmp(p->path[2], k2) == 0 &&
+           p->path[3] && strcmp(p->path[3], k3) == 0 &&
+           p->path[4] && strcmp(p->path[4], k4) == 0 &&
+           p->path[5] && strcmp(p->path[5], k5) == 0;
+}
+
+static bool jp_path_is7(const JsonParser *p,
+                        const char *k0, const char *k1, const char *k2,
+                        const char *k3, const char *k4, const char *k5, const char *k6) {
+    return p->depth == 7 &&
+           p->path[0] && strcmp(p->path[0], k0) == 0 &&
+           p->path[1] && strcmp(p->path[1], k1) == 0 &&
+           p->path[2] && strcmp(p->path[2], k2) == 0 &&
+           p->path[3] && strcmp(p->path[3], k3) == 0 &&
+           p->path[4] && strcmp(p->path[4], k4) == 0 &&
+           p->path[5] && strcmp(p->path[5], k5) == 0 &&
+           p->path[6] && strcmp(p->path[6], k6) == 0;
 }
 
 static int hex_val(char c) {
@@ -345,11 +405,22 @@ static bool jp_parse_array(JsonParser *p) {
         p->pos++;
         return true;
     }
+    bool in_focus_panes = jp_path_is4(p, "result", "focus", "layout", "panes");
     while (true) {
         if (p->depth >= MAX_JSON_DEPTH) return false;
+        int prev_pane_idx = p->active_pane_idx;
+        if (in_focus_panes) {
+            if (p->out->pane_count < MAX_LAYOUT_PANES) {
+                p->active_pane_idx = p->out->pane_count++;
+                memset(&p->out->panes[p->active_pane_idx], 0, sizeof(LayoutPane));
+            } else {
+                p->active_pane_idx = -1;
+            }
+        }
         p->path[p->depth++] = "*";
         bool ok = jp_parse_value(p);
         p->depth--;
+        p->active_pane_idx = prev_pane_idx;
         if (!ok) return false;
 
         jp_skip_ws(p);
@@ -365,20 +436,41 @@ static bool jp_parse_array(JsonParser *p) {
     }
 }
 
-static bool jp_parse_number(JsonParser *p) {
-    if (p->src[p->pos] == '-') p->pos++;
+static bool jp_parse_number(JsonParser *p, int *int_out, bool *has_int) {
+    size_t start = p->pos;
+    bool neg = false;
+    bool is_simple_int = true;
+    long acc = 0;
+    if (p->src[p->pos] == '-') {
+        neg = true;
+        p->pos++;
+    }
     if (!isdigit((unsigned char)p->src[p->pos])) return false;
-    while (isdigit((unsigned char)p->src[p->pos])) p->pos++;
+    while (isdigit((unsigned char)p->src[p->pos])) {
+        int d = p->src[p->pos] - '0';
+        if (acc <= 10000000L) {
+            acc = acc * 10 + d;
+        } else {
+            is_simple_int = false;
+        }
+        p->pos++;
+    }
     if (p->src[p->pos] == '.') {
+        is_simple_int = false;
         p->pos++;
         if (!isdigit((unsigned char)p->src[p->pos])) return false;
         while (isdigit((unsigned char)p->src[p->pos])) p->pos++;
     }
     if (p->src[p->pos] == 'e' || p->src[p->pos] == 'E') {
+        is_simple_int = false;
         p->pos++;
         if (p->src[p->pos] == '+' || p->src[p->pos] == '-') p->pos++;
         if (!isdigit((unsigned char)p->src[p->pos])) return false;
         while (isdigit((unsigned char)p->src[p->pos])) p->pos++;
+    }
+    if (int_out != NULL && has_int != NULL && is_simple_int && p->pos > start) {
+        *int_out = neg ? (int)(-acc) : (int)acc;
+        *has_int = true;
     }
     return true;
 }
@@ -396,6 +488,10 @@ static bool jp_parse_value(JsonParser *p) {
         bool want_pane_id = jp_path_is3(p, "result", "process_info", "pane_id");
         bool want_name = jp_path_is5(p, "result", "process_info", "foreground_processes", "*", "name");
         bool want_argv0 = jp_path_is5(p, "result", "process_info", "foreground_processes", "*", "argv0");
+        bool want_focus_reason = jp_path_is3(p, "result", "focus", "reason");
+        bool want_focus_src = jp_path_is3(p, "result", "focus", "source_pane_id");
+        bool want_layout_pane_id = p->active_pane_idx >= 0 &&
+            jp_path_is6(p, "result", "focus", "layout", "panes", "*", "pane_id");
         if (want_argv0) {
             char argv0_val[PATH_MAX];
             if (!jp_parse_string(p, argv0_val, sizeof(argv0_val))) {
@@ -407,7 +503,8 @@ static bool jp_parse_value(JsonParser *p) {
             return true;
         }
         char val[MAX_STR_TOKEN];
-        if (!jp_parse_string(p, (want_pane_id || want_name) ? val : NULL, sizeof(val))) {
+        bool capture = want_pane_id || want_name || want_focus_reason || want_focus_src || want_layout_pane_id;
+        if (!jp_parse_string(p, capture ? val : NULL, sizeof(val))) {
             return false;
         }
         if (want_pane_id && val[0] != '\0') {
@@ -417,6 +514,13 @@ static bool jp_parse_value(JsonParser *p) {
             if (matcher_test_candidate(p->out->matcher, val, false)) {
                 p->out->process_matched = true;
             }
+        } else if (want_focus_reason) {
+            snprintf(p->out->focus_reason, sizeof(p->out->focus_reason), "%s", val);
+        } else if (want_focus_src) {
+            snprintf(p->out->focus_source_pane_id, sizeof(p->out->focus_source_pane_id), "%s", val);
+        } else if (want_layout_pane_id) {
+            LayoutPane *lp = &p->out->panes[p->active_pane_idx];
+            snprintf(lp->pane_id, sizeof(lp->pane_id), "%s", val);
         }
         return true;
     }
@@ -426,6 +530,11 @@ static bool jp_parse_value(JsonParser *p) {
             jp_path_is2(p, "layout", "zoomed")) {
             p->out->has_zoomed = true;
             p->out->zoomed = true;
+        } else if (jp_path_is3(p, "result", "focus", "changed")) {
+            p->out->focus_changed = true;
+        } else if (p->active_pane_idx >= 0 &&
+                   jp_path_is6(p, "result", "focus", "layout", "panes", "*", "focused")) {
+            p->out->panes[p->active_pane_idx].focused = true;
         }
         return true;
     }
@@ -435,6 +544,11 @@ static bool jp_parse_value(JsonParser *p) {
             jp_path_is2(p, "layout", "zoomed")) {
             p->out->has_zoomed = true;
             p->out->zoomed = false;
+        } else if (jp_path_is3(p, "result", "focus", "changed")) {
+            p->out->focus_changed = false;
+        } else if (p->active_pane_idx >= 0 &&
+                   jp_path_is6(p, "result", "focus", "layout", "panes", "*", "focused")) {
+            p->out->panes[p->active_pane_idx].focused = false;
         }
         return true;
     }
@@ -446,7 +560,28 @@ static bool jp_parse_value(JsonParser *p) {
         return true;
     }
     if (c == '-' || isdigit((unsigned char)c)) {
-        return jp_parse_number(p);
+        int num = 0;
+        bool has_num = false;
+        if (!jp_parse_number(p, &num, &has_num)) {
+            return false;
+        }
+        if (has_num && p->active_pane_idx >= 0) {
+            LayoutPane *lp = &p->out->panes[p->active_pane_idx];
+            if (jp_path_is7(p, "result", "focus", "layout", "panes", "*", "rect", "x")) {
+                lp->x = num;
+                lp->has_x = true;
+            } else if (jp_path_is7(p, "result", "focus", "layout", "panes", "*", "rect", "y")) {
+                lp->y = num;
+                lp->has_y = true;
+            } else if (jp_path_is7(p, "result", "focus", "layout", "panes", "*", "rect", "width")) {
+                lp->width = num;
+                lp->has_w = true;
+            } else if (jp_path_is7(p, "result", "focus", "layout", "panes", "*", "rect", "height")) {
+                lp->height = num;
+                lp->has_h = true;
+            }
+        }
+        return true;
     }
     return false;
 }
@@ -457,6 +592,7 @@ static bool parse_herdr_json(const char *json, const Matcher *matcher, ParseResu
     JsonParser p;
     memset(&p, 0, sizeof(p));
     p.src = json;
+    p.active_pane_idx = -1;
     p.out = out;
     if (!jp_parse_value(&p)) {
         return false;
@@ -610,6 +746,7 @@ typedef struct {
     bool focus_only;
     const char *key;
     const char *zoom_mode;
+    const char *at_edge;
     const char *direction;
 } CliOptions;
 
@@ -620,6 +757,10 @@ static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
     opts->zoom_mode = getenv("HERDR_NAV_ZOOM_BEHAVIOR");
     if (opts->zoom_mode == NULL || opts->zoom_mode[0] == '\0') {
         opts->zoom_mode = "preserve";
+    }
+    opts->at_edge = getenv("HERDR_NAV_AT_EDGE");
+    if (opts->at_edge == NULL || opts->at_edge[0] == '\0') {
+        opts->at_edge = "stop";
     }
 
     for (int i = 1; i < argc; i++) {
@@ -651,6 +792,14 @@ static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
             opts->zoom_mode = argv[++i];
             continue;
         }
+        if (strcmp(argv[i], "--at-edge") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "herdr-nav: --at-edge requires a value\n");
+                return 2;
+            }
+            opts->at_edge = argv[++i];
+            continue;
+        }
         if (argv[i][0] == '-') {
             fprintf(stderr, "herdr-nav: unknown option: %s\n", argv[i]);
             return 2;
@@ -669,6 +818,10 @@ static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
     }
     if (!is_valid_zoom(opts->zoom_mode)) {
         fprintf(stderr, "herdr-nav: invalid zoom mode: %s\n", opts->zoom_mode);
+        return 2;
+    }
+    if (!is_valid_at_edge(opts->at_edge)) {
+        fprintf(stderr, "herdr-nav: invalid at-edge mode: %s\n", opts->at_edge);
         return 2;
     }
 
@@ -698,7 +851,7 @@ static int detect_and_forward_key(const char *sock_path, const char *pane_id,
         fprintf(stderr, "herdr-nav: failed to compile built-in regex\n");
         return 1;
     }
-    ParseResult pr;
+    static ParseResult pr;
     bool parsed = parse_herdr_json(resp, &matcher, &pr);
     matcher_free(&matcher);
 
@@ -735,7 +888,7 @@ static int detect_and_forward_key(const char *sock_path, const char *pane_id,
     if (!sock_rpc(sock_path, req, resp, resp_cap)) {
         exec_sh_fallback(argv, "socket RPC failed for pane.send_keys");
     }
-    ParseResult send_pr;
+    static ParseResult send_pr;
     if (!parse_herdr_json(resp, NULL, &send_pr) || send_pr.has_error) {
         fprintf(stderr, "herdr-nav: pane.send_keys error: %s\n", resp);
         return 1;
@@ -763,7 +916,7 @@ static int handle_zoom_before_focus(const char *sock_path, const char *pane_id,
         exec_sh_fallback(argv, "socket RPC failed for pane.layout");
     }
 
-    ParseResult layout_pr;
+    static ParseResult layout_pr;
     if (parse_herdr_json(resp, NULL, &layout_pr) && !layout_pr.has_error &&
         layout_pr.has_zoomed && layout_pr.zoomed) {
         if (strcmp(opts->zoom_mode, "disable") == 0) {
@@ -786,6 +939,115 @@ static int handle_zoom_before_focus(const char *sock_path, const char *pane_id,
     return -1;
 }
 
+static bool pane_has_full_rect(const LayoutPane *lp) {
+    return lp->pane_id[0] != '\0' && lp->has_x && lp->has_y && lp->has_w && lp->has_h;
+}
+
+static bool is_better_wrap_candidate(const LayoutPane *cand, const LayoutPane *best, const char *dir) {
+    if (best == NULL) return true;
+    if (strcmp(dir, "left") == 0) {
+        int c_edge = cand->x + cand->width;
+        int b_edge = best->x + best->width;
+        return c_edge > b_edge || (c_edge == b_edge && cand->x > best->x);
+    }
+    if (strcmp(dir, "right") == 0) {
+        return cand->x < best->x;
+    }
+    if (strcmp(dir, "up") == 0) {
+        int c_edge = cand->y + cand->height;
+        int b_edge = best->y + best->height;
+        return c_edge > b_edge || (c_edge == b_edge && cand->y > best->y);
+    }
+    /* dir == "down" */
+    return cand->y < best->y;
+}
+
+static const char *find_wrap_target(const ParseResult *pr, const char *dir, const char *fallback_pane_id) {
+    if (pr->pane_count < 2) {
+        return NULL;
+    }
+    const char *src_id = (pr->focus_source_pane_id[0] != '\0') ? pr->focus_source_pane_id : fallback_pane_id;
+    const LayoutPane *src = NULL;
+    for (int i = 0; i < pr->pane_count; i++) {
+        const LayoutPane *lp = &pr->panes[i];
+        if (!pane_has_full_rect(lp)) continue;
+        if (src_id != NULL && strcmp(lp->pane_id, src_id) == 0) {
+            src = lp;
+            break;
+        }
+        if (src == NULL && lp->focused) {
+            src = lp;
+        }
+    }
+    if (src == NULL) {
+        return NULL;
+    }
+
+    const LayoutPane *best_overlap = NULL;
+    const LayoutPane *best_any = NULL;
+    bool horiz = (strcmp(dir, "left") == 0 || strcmp(dir, "right") == 0);
+    for (int i = 0; i < pr->pane_count; i++) {
+        const LayoutPane *lp = &pr->panes[i];
+        if (!pane_has_full_rect(lp) || strcmp(lp->pane_id, src->pane_id) == 0) {
+            continue;
+        }
+        bool overlaps = horiz
+            ? (lp->y < src->y + src->height && src->y < lp->y + lp->height)
+            : (lp->x < src->x + src->width && src->x < lp->x + lp->width);
+        if (overlaps && is_better_wrap_candidate(lp, best_overlap, dir)) {
+            best_overlap = lp;
+        }
+        if (is_better_wrap_candidate(lp, best_any, dir)) {
+            best_any = lp;
+        }
+    }
+    const LayoutPane *chosen = (best_overlap != NULL) ? best_overlap : best_any;
+    return (chosen != NULL) ? chosen->pane_id : NULL;
+}
+
+static bool try_wrap_focus(const char *sock_path, const char *pane_id,
+                           const CliOptions *opts, const ParseResult *focus_pr,
+                           char *req, size_t req_cap) {
+    if (strcmp(opts->at_edge, "wrap") != 0 ||
+        focus_pr->focus_changed ||
+        strcmp(focus_pr->focus_reason, "no_neighbor") != 0) {
+        return false;
+    }
+    const char *target = find_wrap_target(focus_pr, opts->direction, pane_id);
+    if (target == NULL) {
+        return false;
+    }
+
+    size_t pos = 0;
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"6\",\"method\":\"pane.focus\",\"params\":{\"pane_id\":") ||
+        !append_json_string(req, req_cap, &pos, target) ||
+        !append_raw(req, req_cap, &pos, "}}\n")) {
+        return false;
+    }
+
+    static char wrap_resp[MAX_RESP_BYTES];
+    static ParseResult wrap_pr;
+    if (!sock_rpc(sock_path, req, wrap_resp, sizeof(wrap_resp)) ||
+        !parse_herdr_json(wrap_resp, NULL, &wrap_pr) ||
+        wrap_pr.has_error) {
+        return false;
+    }
+
+    if (opts->focus_only) {
+        static char out[4096];
+        size_t opos = 0;
+        if (append_raw(out, sizeof(out), &opos,
+                       "{\"result\":{\"type\":\"pane_focus_direction\",\"focus\":{\"changed\":true,\"focused_pane_id\":") &&
+            append_json_string(out, sizeof(out), &opos, target) &&
+            append_raw(out, sizeof(out), &opos, ",\"wrapped\":true}}}")) {
+            printf("%s\n", out);
+        } else {
+            printf("{\"result\":{\"type\":\"pane_focus_direction\",\"focus\":{\"changed\":true,\"wrapped\":true}}}\n");
+        }
+    }
+    return true;
+}
+
 static int focus_neighbor(const char *sock_path, const char *pane_id,
                           const CliOptions *opts, char **argv,
                           char *req, size_t req_cap,
@@ -804,10 +1066,14 @@ static int focus_neighbor(const char *sock_path, const char *pane_id,
         exec_sh_fallback(argv, "socket RPC failed for pane.focus_direction");
     }
 
-    ParseResult focus_pr;
+    static ParseResult focus_pr;
     if (!parse_herdr_json(resp, NULL, &focus_pr) || focus_pr.has_error) {
         fprintf(stderr, "herdr-nav: pane.focus_direction error: %s\n", resp);
         return 1;
+    }
+
+    if (try_wrap_focus(sock_path, pane_id, opts, &focus_pr, req, req_cap)) {
+        return 0;
     }
 
     if (opts->focus_only) {

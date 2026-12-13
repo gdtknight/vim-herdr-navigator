@@ -61,7 +61,7 @@ vim-herdr-navigator/
 ### 3.3 경로 한정 프로세스 판별
 - `pane.process_info` 응답 파싱 시 `result.process_info.foreground_processes[*].{name,argv0}` 경로만 검사 (`cmdline`, `cwd` 내 `"nvim"` 오탐 차단).
 - `argv0`는 basename 추출 + 선행 `-` 제거 + 소문자 정규화 후 `^g?(view|l?n?vim?x?)(diff)?$` 및 선택적 `HERDR_NAV_PASSTHROUGH_RE` 대상 배열 내 `any` 매칭.
-- C99(`native/herdr_nav.c`)와 POSIX `sh`(`bin/herdr-nav.sh`)의 파싱·매칭 규칙 및 CLI 시그니처(`--focus-only`, `--key`, `--zoom`, `--version`)를 항상 대칭 유지.
+- C99(`native/herdr_nav.c`)와 POSIX `sh`(`bin/herdr-nav.sh`)의 파싱·매칭 규칙 및 CLI 시그니처(`--focus-only`, `--key`, `--zoom`, `--at-edge`, `--version`)를 항상 대칭 유지.
 
 ### 3.4 3단계 폴백 및 Stale `HERDR_BIN_PATH` 방어
 - **Neovim (`mux/herdr_tui.lua`)**: `vim.uv.new_pipe` 직결 → `bin/herdr-nav --focus-only` → `herdr` CLI.
@@ -70,7 +70,8 @@ vim-herdr-navigator/
 - **Stale 바이너리 방어**: 모든 CLI 폴백 경로에서 `$HERDR_BIN_PATH` 실행 가능 여부 확인 후 불가 시 `PATH`의 `herdr` 탐색 (`herdr update` 후 삭제된 inode 대응).
 
 ### 3.5 전 계층 일관 UX 계약
-- **`zoom_behavior`**: `preserve` | `disable` | `unzoom` 3종을 Neovim · Classic Vim · C99 · POSIX `sh` 전 계층에서 동일하게 지원.
+- **`zoom_behavior` & `at_edge`**: `zoom_behavior`(`preserve` | `disable` | `unzoom`) 및 `at_edge`(`stop` | `wrap`) 계약을 Neovim · Classic Vim · C99 · POSIX `sh` 전 계층에서 동일하게 지원.
+- **`keymaps`**: 방향별 커스텀 키 및 개별 비활성화(`false`/`""`) 지원, `:HerdrNavigatorConfig` 스니펫과 자동 동기화.
 - **`save_on_switch`**: Herdr 경로는 응답에서 `changed == true` 확인 직후 저장 (`$TMUX` 경로만 이동 직전 저장). 무명·특수(`buftype ~= ""`)·읽기전용·수정불가 버퍼는 자동 제외.
 - **매핑 및 특수 창**:
   - `expr = true`, `remap = false`로 `ignore_filetypes`/`ignore_buftypes` 원키 패스스루 시 무한 재귀 방지.
