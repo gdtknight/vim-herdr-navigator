@@ -59,46 +59,48 @@ static bool is_valid_action(const char *action) {
            strcmp(action, "swap") == 0;
 }
 
-/* Strict RFC 8259 positive finite decimal string (0 < v <= 100). */
-static bool is_valid_amount_str(const char *s) {
-    if (s == NULL || s[0] == '\0') {
+static bool check_frac_digits(const char *p, bool require_nonzero, bool zero_only) {
+    if (*p < '0' || *p > '9') {
         return false;
     }
-    size_t len = strlen(s);
-    if (len > 32) {
-        return false;
-    }
-    const char *p = s;
-    if (*p == '0') {
-        p++;
-        if (*p != '.') {
-            return false;
-        }
-    } else if (*p >= '1' && *p <= '9') {
-        while (*p >= '0' && *p <= '9') {
-            p++;
-        }
-    } else {
-        return false;
-    }
-    if (*p == '.') {
-        p++;
+    bool saw_nonzero = false;
+    for (; *p != '\0'; p++) {
         if (*p < '0' || *p > '9') {
             return false;
         }
-        while (*p >= '0' && *p <= '9') {
-            p++;
+        if (*p != '0') {
+            if (zero_only) {
+                return false;
+            }
+            saw_nonzero = true;
         }
     }
-    if (*p != '\0') {
+    return !require_nonzero || saw_nonzero;
+}
+
+/* Exact RFC 8259 ASCII decimal grammar for 0 < v <= 100 (locale & binary64-rounding immune). */
+static bool is_valid_amount_str(const char *s) {
+    if (s == NULL || s[0] == '\0' || strlen(s) > 32) {
         return false;
     }
-    char *end = NULL;
-    double v = strtod(s, &end);
-    if (end != p || !(v > 0.0 && v <= 100.0)) {
+    const char *p = s;
+    if (p[0] == '0') {
+        return p[1] == '.' && check_frac_digits(p + 2, true, false);
+    }
+    if (strncmp(p, "100", 3) == 0 && (p[3] == '\0' || p[3] == '.')) {
+        return p[3] == '\0' || check_frac_digits(p + 4, false, true);
+    }
+    if (*p < '1' || *p > '9') {
         return false;
     }
-    return true;
+    p++;
+    if (*p >= '0' && *p <= '9') {
+        p++;
+    }
+    if (*p == '\0') {
+        return true;
+    }
+    return *p == '.' && check_frac_digits(p + 1, false, false);
 }
 
 static const char *default_key_for_dir(const char *dir) {
@@ -1162,66 +1164,45 @@ static int focus_neighbor(const char *sock_path, const char *pane_id,
     return 0;
 }
 
-static int resize_pane(const char *sock_path, const char *pane_id,
-                       const CliOptions *opts, char **argv,
-                       char *req, size_t req_cap,
-                       char *resp, size_t resp_cap) {
+static int run_pane_action(const char *sock_path, const char *pane_id,
+                           const CliOptions *opts, char **argv,
+                           char *req, size_t req_cap,
+                           char *resp, size_t resp_cap) {
+    bool is_resize = strcmp(opts->action, "resize") == 0;
+    const char *method = is_resize ? "pane.resize" : "pane.swap";
+    const char *req_id = is_resize ? "7" : "8";
     size_t pos = 0;
-    if (!append_raw(req, req_cap, &pos, "{\"id\":\"7\",\"method\":\"pane.resize\",\"params\":{\"direction\":") ||
+
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"") ||
+        !append_raw(req, req_cap, &pos, req_id) ||
+        !append_raw(req, req_cap, &pos, "\",\"method\":\"") ||
+        !append_raw(req, req_cap, &pos, method) ||
+        !append_raw(req, req_cap, &pos, "\",\"params\":{\"direction\":") ||
         !append_json_string(req, req_cap, &pos, opts->direction) ||
         !append_raw(req, req_cap, &pos, ",") ||
         !append_pane_id_field(req, req_cap, &pos, pane_id)) {
-        fprintf(stderr, "herdr-nav: failed to encode pane.resize request\n");
+        fprintf(stderr, "herdr-nav: failed to encode %s request\n", method);
         return 1;
     }
-    if (opts->amount != NULL) {
+    if (is_resize && opts->amount != NULL) {
         if (!append_raw(req, req_cap, &pos, ",\"amount\":") ||
             !append_raw(req, req_cap, &pos, opts->amount)) {
-            fprintf(stderr, "herdr-nav: failed to encode pane.resize amount\n");
+            fprintf(stderr, "herdr-nav: failed to encode %s amount\n", method);
             return 1;
         }
     }
     if (!append_raw(req, req_cap, &pos, "}}\n")) {
-        fprintf(stderr, "herdr-nav: failed to finalize pane.resize request\n");
+        fprintf(stderr, "herdr-nav: failed to finalize %s request\n", method);
         return 1;
     }
 
     if (!sock_rpc(sock_path, req, resp, resp_cap)) {
-        exec_sh_fallback(argv, "socket RPC failed for pane.resize");
+        exec_sh_fallback(argv, is_resize ? "socket RPC failed for pane.resize" : "socket RPC failed for pane.swap");
     }
 
-    static ParseResult resize_pr;
-    if (!parse_herdr_json(resp, NULL, &resize_pr) || resize_pr.has_error) {
-        fprintf(stderr, "herdr-nav: pane.resize error: %s\n", resp);
-        return 1;
-    }
-    if (opts->focus_only) {
-        printf("%s\n", resp);
-    }
-    return 0;
-}
-
-static int swap_pane(const char *sock_path, const char *pane_id,
-                     const CliOptions *opts, char **argv,
-                     char *req, size_t req_cap,
-                     char *resp, size_t resp_cap) {
-    size_t pos = 0;
-    if (!append_raw(req, req_cap, &pos, "{\"id\":\"8\",\"method\":\"pane.swap\",\"params\":{\"direction\":") ||
-        !append_json_string(req, req_cap, &pos, opts->direction) ||
-        !append_raw(req, req_cap, &pos, ",") ||
-        !append_pane_id_field(req, req_cap, &pos, pane_id) ||
-        !append_raw(req, req_cap, &pos, "}}\n")) {
-        fprintf(stderr, "herdr-nav: failed to encode pane.swap request\n");
-        return 1;
-    }
-
-    if (!sock_rpc(sock_path, req, resp, resp_cap)) {
-        exec_sh_fallback(argv, "socket RPC failed for pane.swap");
-    }
-
-    static ParseResult swap_pr;
-    if (!parse_herdr_json(resp, NULL, &swap_pr) || swap_pr.has_error) {
-        fprintf(stderr, "herdr-nav: pane.swap error: %s\n", resp);
+    static ParseResult action_pr;
+    if (!parse_herdr_json(resp, NULL, &action_pr) || action_pr.has_error) {
+        fprintf(stderr, "herdr-nav: %s error: %s\n", method, resp);
         return 1;
     }
     if (opts->focus_only) {
@@ -1269,13 +1250,9 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (strcmp(opts.action, "resize") == 0) {
-        return resize_pane(sock_path, pane_id, &opts, argv,
-                           req, sizeof(req), resp, sizeof(resp));
-    }
-    if (strcmp(opts.action, "swap") == 0) {
-        return swap_pane(sock_path, pane_id, &opts, argv,
-                         req, sizeof(req), resp, sizeof(resp));
+    if (strcmp(opts.action, "resize") == 0 || strcmp(opts.action, "swap") == 0) {
+        return run_pane_action(sock_path, pane_id, &opts, argv,
+                               req, sizeof(req), resp, sizeof(resp));
     }
 
     int zoom_rc = handle_zoom_before_focus(sock_path, pane_id, &opts, argv,

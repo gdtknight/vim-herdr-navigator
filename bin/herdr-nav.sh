@@ -120,7 +120,7 @@ case "$ACTION" in
 esac
 
 if [ -n "$AMOUNT" ]; then
-  if [ "${#AMOUNT}" -gt 32 ] || ! HERDR_NAV_AWK_AMOUNT="$AMOUNT" awk 'BEGIN { a = ENVIRON["HERDR_NAV_AWK_AMOUNT"]; if (a !~ /^(0\.[0-9]+|[1-9][0-9]*(\.[0-9]+)?)$/) exit 1; v = a + 0; if (!(v > 0 && v <= 100)) exit 1 }' </dev/null; then
+  if [ "${#AMOUNT}" -gt 32 ] || ! LC_ALL=C HERDR_NAV_AWK_AMOUNT="$AMOUNT" awk 'BEGIN { a = ENVIRON["HERDR_NAV_AWK_AMOUNT"]; if (a !~ /^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]?(\.[0-9]+)?|100(\.0+)?)$/) exit 1 }' </dev/null; then
     printf 'herdr-nav: invalid amount: %s\n' "$AMOUNT" >&2
     exit 2
   fi
