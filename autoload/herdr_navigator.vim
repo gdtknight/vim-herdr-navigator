@@ -12,9 +12,11 @@ let s:wincmd_map = {'left': 'h', 'down': 'j', 'up': 'k', 'right': 'l'}
 let s:opposite_wincmd = {'left': 'l', 'down': 'k', 'up': 'j', 'right': 'h'}
 let s:opposite_dir = {'left': 'right', 'right': 'left', 'up': 'down', 'down': 'up'}
 let s:default_keymaps = {'left': '<C-h>', 'down': '<C-j>', 'up': '<C-k>', 'right': '<C-l>'}
+let s:empty_keymaps = {'left': '', 'down': '', 'up': '', 'right': ''}
 let s:default_herdr_keys = {'left': 'ctrl+h', 'down': 'ctrl+j', 'up': 'ctrl+k', 'right': 'ctrl+l'}
 let s:tmux_cmd_suffix = {'left': 'Left', 'down': 'Down', 'up': 'Up', 'right': 'Right'}
 let s:tmux_select_flag = {'left': '-L', 'down': '-D', 'up': '-U', 'right': '-R'}
+let s:tmux_swap_target = {'left': '{left-of}', 'down': '{down-of}', 'up': '{up-of}', 'right': '{right-of}'}
 let s:max_wrap_steps = 32
 
 function! herdr_navigator#reset_for_test() abort
@@ -76,15 +78,15 @@ function! s:is_safe_key_notation(lhs) abort
   return a:lhs =~# '^[A-Za-z0-9,.;:/?+=_-]$'
 endfunction
 
-function! s:opt_keymaps() abort
-  let l:raw = get(g:, 'herdr_navigator_keymaps', {})
+function! s:opt_keymap_group(var_name, defaults) abort
+  let l:raw = get(g:, a:var_name, {})
   if type(l:raw) != v:t_dict
-    return copy(s:default_keymaps)
+    return copy(a:defaults)
   endif
   let l:out = {}
   for l:dir in ['left', 'down', 'up', 'right']
     if !has_key(l:raw, l:dir)
-      let l:out[l:dir] = s:default_keymaps[l:dir]
+      let l:out[l:dir] = a:defaults[l:dir]
     else
       let l:v = l:raw[l:dir]
       if (type(l:v) == v:t_string && empty(l:v)) || (type(l:v) == v:t_number && l:v == 0) || l:v is# v:false
@@ -92,11 +94,55 @@ function! s:opt_keymaps() abort
       elseif s:is_safe_key_notation(l:v)
         let l:out[l:dir] = l:v
       else
-        let l:out[l:dir] = s:default_keymaps[l:dir]
+        let l:out[l:dir] = a:defaults[l:dir]
       endif
     endif
   endfor
   return l:out
+endfunction
+
+function! s:opt_keymaps() abort
+  return s:opt_keymap_group('herdr_navigator_keymaps', s:default_keymaps)
+endfunction
+
+function! s:opt_resize_keymaps() abort
+  return s:opt_keymap_group('herdr_navigator_resize_keymaps', s:empty_keymaps)
+endfunction
+
+function! s:opt_swap_keymaps() abort
+  return s:opt_keymap_group('herdr_navigator_swap_keymaps', s:empty_keymaps)
+endfunction
+
+function! s:opt_resize_amount() abort
+  let l:v = get(g:, 'herdr_navigator_resize_amount', 3)
+  if type(l:v) == v:t_number && l:v >= 1 && l:v <= 500
+    return l:v
+  endif
+  return 3
+endfunction
+
+function! s:format_herdr_amount(val) abort
+  if type(a:val) != v:t_number && type(a:val) != v:t_float
+    return ''
+  endif
+  let l:f = str2float(string(a:val))
+  if !(l:f >= 0.0001 && l:f <= 100.0)
+    return ''
+  endif
+  let l:s = printf('%.6f', l:f)
+  let l:s = substitute(l:s, '0\+$', '', '')
+  let l:s = substitute(l:s, '\.$', '', '')
+  if empty(l:s) || l:s ==# '0'
+    return ''
+  endif
+  return l:s
+endfunction
+
+function! s:opt_herdr_resize_amount_str() abort
+  if !exists('g:herdr_navigator_herdr_resize_amount')
+    return ''
+  endif
+  return s:format_herdr_amount(g:herdr_navigator_herdr_resize_amount)
 endfunction
 
 function! s:opt_mux_priority() abort
@@ -142,9 +188,22 @@ function! herdr_navigator#should_passthrough() abort
   return 0
 endfunction
 
-function! herdr_navigator#expr_map(dir, raw_key, from_term) abort
-  if !has_key(s:wincmd_map, a:dir) || herdr_navigator#should_passthrough()
+function! herdr_navigator#expr_map(dir, raw_key, from_term, ...) abort
+  let l:action = a:0 >= 1 ? a:1 : 'navigate'
+  if !has_key(s:wincmd_map, a:dir) || index(['navigate', 'resize', 'swap'], l:action) < 0 || herdr_navigator#should_passthrough()
     return a:raw_key
+  endif
+  if l:action ==# 'resize'
+    if a:from_term
+      return "\<C-w>N:call herdr_navigator#resize('" . a:dir . "', 0, 1)\<CR>"
+    endif
+    return ":\<C-u>call herdr_navigator#resize('" . a:dir . "', v:count, 0)\<CR>"
+  endif
+  if l:action ==# 'swap'
+    if a:from_term
+      return "\<C-w>N:call herdr_navigator#swap('" . a:dir . "', 1)\<CR>"
+    endif
+    return ":\<C-u>call herdr_navigator#swap('" . a:dir . "', 0)\<CR>"
   endif
   if a:from_term
     return "\<C-w>N:call herdr_navigator#navigate('" . a:dir . "', 1, 1)\<CR>"
@@ -152,20 +211,26 @@ function! herdr_navigator#expr_map(dir, raw_key, from_term) abort
   return ":\<C-u>call herdr_navigator#navigate('" . a:dir . "', v:count1, 0)\<CR>"
 endfunction
 
-function! herdr_navigator#apply_default_mappings() abort
-  let l:keymaps = s:opt_keymaps()
-  let l:term_ok = get(g:, 'herdr_navigator_terminal_mode', 0) && has('terminal') && exists(':tnoremap') == 2
+function! s:register_keymap_group(keymaps, action, term_ok) abort
   for l:dir in ['left', 'down', 'up', 'right']
-    let l:lhs = l:keymaps[l:dir]
+    let l:lhs = a:keymaps[l:dir]
     if empty(l:lhs) || !s:is_safe_key_notation(l:lhs)
       continue
     endif
     let l:raw_expr = l:lhs[0] ==# '<' ? ('"\' . l:lhs . '"') : ("'" . l:lhs . "'")
-    execute 'nnoremap <silent> <expr> ' . l:lhs . " herdr_navigator#expr_map('" . l:dir . "', " . l:raw_expr . ', 0)'
-    if l:term_ok
-      execute 'tnoremap <silent> <expr> ' . l:lhs . " herdr_navigator#expr_map('" . l:dir . "', " . l:raw_expr . ', 1)'
+    let l:act_arg = a:action ==# 'navigate' ? '' : (", '" . a:action . "'")
+    execute 'nnoremap <silent> <expr> ' . l:lhs . " herdr_navigator#expr_map('" . l:dir . "', " . l:raw_expr . ', 0' . l:act_arg . ')'
+    if a:term_ok
+      execute 'tnoremap <silent> <expr> ' . l:lhs . " herdr_navigator#expr_map('" . l:dir . "', " . l:raw_expr . ', 1' . l:act_arg . ')'
     endif
   endfor
+endfunction
+
+function! herdr_navigator#apply_default_mappings() abort
+  let l:term_ok = get(g:, 'herdr_navigator_terminal_mode', 0) && has('terminal') && exists(':tnoremap') == 2
+  call s:register_keymap_group(s:opt_keymaps(), 'navigate', l:term_ok)
+  call s:register_keymap_group(s:opt_resize_keymaps(), 'resize', l:term_ok)
+  call s:register_keymap_group(s:opt_swap_keymaps(), 'swap', l:term_ok)
 endfunction
 
 function! s:is_saveable_buf(bufnr) abort
@@ -850,6 +915,235 @@ function! herdr_navigator#navigate(dir, ...) abort
   return 1
 endfunction
 
+function! s:finish_action(ctx) abort
+  if a:ctx.done
+    return
+  endif
+  let a:ctx.done = 1
+  let s:in_flight = 0
+  call s:maybe_restore_term(a:ctx)
+endfunction
+
+function! s:handle_action_cli_exit(ctx, out, status) abort
+  if a:status != 0
+    call s:record_error('cli_' . a:ctx.action . '_failed', 'herdr pane ' . a:ctx.action . ' exited with ' . a:status)
+  endif
+  call s:finish_action(a:ctx)
+endfunction
+
+function! s:run_action_cli_fallback(ctx) abort
+  let l:herdr_bin = s:resolve_herdr_bin()
+  if empty(l:herdr_bin)
+    call s:record_error('no_herdr_bin', 'no usable herdr binary found')
+    call s:finish_action(a:ctx)
+    return
+  endif
+  let l:cmd = [l:herdr_bin, 'pane', a:ctx.action, '--direction', a:ctx.dir]
+  if a:ctx.action ==# 'resize' && !empty(a:ctx.herdr_amount_str)
+    call extend(l:cmd, ['--amount', a:ctx.herdr_amount_str])
+  endif
+  call extend(l:cmd, ['--pane', a:ctx.pane_id])
+  call s:run_cli_cmd(l:cmd, {out, status -> s:handle_action_cli_exit(a:ctx, out, status)})
+endfunction
+
+function! s:handle_action_router_exit(ctx, out, status) abort
+  if a:status == 0
+    call s:finish_action(a:ctx)
+    return
+  endif
+  call s:run_action_cli_fallback(a:ctx)
+endfunction
+
+function! s:run_action_router_or_cli(ctx) abort
+  let l:router = s:resolve_router_bin()
+  if !empty(l:router)
+    let l:cmd = [l:router, '--focus-only', '--action', a:ctx.action]
+    if a:ctx.action ==# 'resize' && !empty(a:ctx.herdr_amount_str)
+      call extend(l:cmd, ['--amount', a:ctx.herdr_amount_str])
+    endif
+    call add(l:cmd, a:ctx.dir)
+    call s:run_cli_cmd(l:cmd, {out, status -> s:handle_action_router_exit(a:ctx, out, status)})
+    return
+  endif
+  call s:run_action_cli_fallback(a:ctx)
+endfunction
+
+function! s:handle_action_rpc_resp(ctx, resp) abort
+  if s:has_rpc_error(a:resp)
+    call s:record_error('socket_' . a:ctx.action . '_err', 'pane.' . a:ctx.action . ' failed')
+  endif
+  call s:finish_action(a:ctx)
+endfunction
+
+function! s:herdr_pane_action(ctx) abort
+  if s:in_flight
+    call s:maybe_restore_term(a:ctx)
+    return
+  endif
+  let s:in_flight = 1
+
+  let l:sock = $HERDR_SOCKET_PATH
+  if !has('channel') || empty(l:sock)
+    call s:run_action_router_or_cli(a:ctx)
+    return
+  endif
+
+  let l:params = {'direction': a:ctx.dir, 'pane_id': a:ctx.pane_id}
+  if a:ctx.action ==# 'resize' && !empty(a:ctx.herdr_amount_str)
+    let l:params.amount = str2float(a:ctx.herdr_amount_str)
+  endif
+  let l:req = {
+        \ 'id': a:ctx.action,
+        \ 'method': 'pane.' . a:ctx.action,
+        \ 'params': l:params,
+        \ }
+  call s:socket_rpc(
+        \ l:sock,
+        \ l:req,
+        \ {resp -> s:handle_action_rpc_resp(a:ctx, resp)},
+        \ {err -> s:run_action_router_or_cli(a:ctx)}
+        \ )
+endfunction
+
+function! s:tmux_resize(ctx) abort
+  let l:tmux_bin = exepath('tmux')
+  if empty(l:tmux_bin)
+    call s:maybe_restore_term(a:ctx)
+    return
+  endif
+  let l:argv = [l:tmux_bin, 'resize-pane', s:tmux_select_flag[a:ctx.dir], string(a:ctx.amount)]
+  call s:run_cli_cmd(l:argv, {out, status -> s:maybe_restore_term(a:ctx)})
+endfunction
+
+function! s:tmux_swap(ctx) abort
+  let l:tmux_bin = exepath('tmux')
+  if empty(l:tmux_bin)
+    call s:maybe_restore_term(a:ctx)
+    return
+  endif
+  let l:argv = [l:tmux_bin, 'swap-pane', '-s', '.', '-t', s:tmux_swap_target[a:ctx.dir]]
+  call s:run_cli_cmd(l:argv, {out, status -> s:maybe_restore_term(a:ctx)})
+endfunction
+
+function! s:resize_internal_split(dir, amount) abort
+  let l:cur = winnr()
+  if a:dir ==# 'left' || a:dir ==# 'right'
+    let l:has_left = winnr('h') != l:cur
+    let l:has_right = winnr('l') != l:cur
+    if !l:has_left && !l:has_right
+      return 0
+    endif
+    let l:at_right = !l:has_right
+    let l:grow = (a:dir ==# 'right' && !l:at_right) || (a:dir ==# 'left' && l:at_right)
+    let l:before = winwidth(0)
+    silent! execute 'vertical resize ' . (l:grow ? '+' : '-') . a:amount
+    return winwidth(0) != l:before
+  endif
+  let l:has_down = winnr('j') != l:cur
+  let l:has_up = winnr('k') != l:cur
+  if !l:has_down && !l:has_up
+    return 0
+  endif
+  let l:at_bottom = !l:has_down
+  let l:grow = (a:dir ==# 'down' && !l:at_bottom) || (a:dir ==# 'up' && l:at_bottom)
+  let l:before = winheight(0)
+  silent! execute 'resize ' . (l:grow ? '+' : '-') . a:amount
+  return winheight(0) != l:before
+endfunction
+
+function! herdr_navigator#resize(dir, ...) abort
+  if !has_key(s:wincmd_map, a:dir)
+    return 0
+  endif
+  let l:amount = (a:0 >= 1 && type(a:1) == v:t_number && a:1 >= 1 && a:1 <= 500) ? a:1 : s:opt_resize_amount()
+  let l:from_term = a:0 >= 2 ? a:2 : 0
+  let l:orig_win = win_getid()
+  let l:ctx = {
+        \ 'action': 'resize',
+        \ 'dir': a:dir,
+        \ 'amount': l:amount,
+        \ 'herdr_amount_str': s:opt_herdr_resize_amount_str(),
+        \ 'pane_id': $HERDR_PANE_ID,
+        \ 'from_term': l:from_term,
+        \ 'orig_win': l:orig_win,
+        \ 'done': 0,
+        \ }
+
+  if s:resize_internal_split(a:dir, l:amount)
+    call s:maybe_restore_term(l:ctx)
+    return 1
+  endif
+
+  let l:backend = herdr_navigator#resolve_backend()
+  if l:backend ==# 'herdr_tui'
+    call s:herdr_pane_action(l:ctx)
+  elseif l:backend ==# 'tmux'
+    call s:tmux_resize(l:ctx)
+  else
+    call s:maybe_restore_term(l:ctx)
+  endif
+  return 1
+endfunction
+
+function! s:swap_internal_split(dir, orig_win) abort
+  let l:cur = winnr()
+  let l:target_nr = winnr(s:wincmd_map[a:dir])
+  if l:target_nr == l:cur
+    return 0
+  endif
+  let l:target_win = win_getid(l:target_nr)
+  if l:target_win <= 0 || l:target_win == a:orig_win
+    return 0
+  endif
+  let l:orig_buf = winbufnr(l:cur)
+  let l:target_buf = winbufnr(l:target_nr)
+  let l:orig_view = winsaveview()
+
+  call win_gotoid(l:target_win)
+  let l:target_view = winsaveview()
+  silent! execute 'hide keepalt keepjumps buffer ' . l:orig_buf
+  call winrestview(l:orig_view)
+
+  call win_gotoid(a:orig_win)
+  silent! execute 'hide keepalt keepjumps buffer ' . l:target_buf
+  call winrestview(l:target_view)
+
+  call win_gotoid(l:target_win)
+  return l:target_win
+endfunction
+
+function! herdr_navigator#swap(dir, ...) abort
+  if !has_key(s:wincmd_map, a:dir)
+    return 0
+  endif
+  let l:from_term = a:0 >= 1 ? a:1 : 0
+  let l:orig_win = win_getid()
+  let l:swapped_win = s:swap_internal_split(a:dir, l:orig_win)
+  if l:swapped_win > 0
+    call s:maybe_restore_term({'from_term': l:from_term, 'orig_win': l:swapped_win})
+    return 1
+  endif
+
+  let l:ctx = {
+        \ 'action': 'swap',
+        \ 'dir': a:dir,
+        \ 'herdr_amount_str': '',
+        \ 'pane_id': $HERDR_PANE_ID,
+        \ 'from_term': l:from_term,
+        \ 'orig_win': l:orig_win,
+        \ 'done': 0,
+        \ }
+  let l:backend = herdr_navigator#resolve_backend()
+  if l:backend ==# 'herdr_tui'
+    call s:herdr_pane_action(l:ctx)
+  elseif l:backend ==# 'tmux'
+    call s:tmux_swap(l:ctx)
+  else
+    call s:maybe_restore_term(l:ctx)
+  endif
+  return 1
+endfunction
+
 function! s:escape_toml_string(str) abort
   let l:s = substitute(a:str, '\\', '\\\\', 'g')
   let l:s = substitute(l:s, '"', '\\"', 'g')
@@ -903,8 +1197,55 @@ function! s:vim_key_to_herdr_key(lhs) abort
   return join(l:mods, '+')
 endfunction
 
+function! s:append_extra_action_snippets(lines, title, action, keymaps, nav_bin_sh, extra_flags) abort
+  let l:dirs = ['left', 'down', 'up', 'right']
+  let l:any = 0
+  for l:dir in l:dirs
+    if !empty(get(a:keymaps, l:dir, ''))
+      let l:any = 1
+      break
+    endif
+  endfor
+  if !l:any
+    return
+  endif
+  call extend(a:lines, [
+        \ '',
+        \ '# ' . a:title . ' (type = "shell" with --action ' . a:action . ')',
+        \ ])
+  for l:dir in l:dirs
+    let l:lhs = get(a:keymaps, l:dir, '')
+    if !empty(l:lhs)
+      let l:hk = s:vim_key_to_herdr_key(l:lhs)
+      if !empty(l:hk)
+        let l:cmd = a:nav_bin_sh . ' --action ' . a:action . a:extra_flags . ' --key ' . s:shell_quote(l:hk) . ' ' . l:dir
+        call extend(a:lines, [
+              \ '[[keys.command]]',
+              \ 'key = "' . s:escape_toml_string(l:hk) . '"',
+              \ 'type = "shell"',
+              \ 'command = "' . s:escape_toml_string(l:cmd) . '"',
+              \ '',
+              \ ])
+      else
+        let l:safe_raw = s:sanitize_comment(l:lhs)
+        let l:tmpl_cmd = s:sanitize_comment(s:escape_toml_string(a:nav_bin_sh . ' --action ' . a:action . a:extra_flags . ' --key <herdr-key> ' . l:dir))
+        call extend(a:lines, [
+              \ "# WARNING: '" . l:safe_raw . "' (" . a:action . ' ' . l:dir . ') could not be mapped to a Herdr key automatically; replace <herdr-key>:',
+              \ '# [[keys.command]]',
+              \ '# key = "<herdr-key>"',
+              \ '# type = "shell"',
+              \ '# command = "' . l:tmpl_cmd . '"',
+              \ '',
+              \ ])
+      endif
+    endif
+  endfor
+endfunction
+
 function! herdr_navigator#config_snippet() abort
   let l:keymaps = s:opt_keymaps()
+  let l:resize_keymaps = s:opt_resize_keymaps()
+  let l:swap_keymaps = s:opt_swap_keymaps()
   let l:at_edge = s:opt_at_edge()
   let l:dirs = ['left', 'down', 'up', 'right']
   let l:has_custom = 0
@@ -927,6 +1268,8 @@ function! herdr_navigator#config_snippet() abort
   endfor
 
   let l:edge_flag = l:at_edge ==# 'wrap' ? ' --at-edge wrap' : ''
+  let l:amt_str = s:opt_herdr_resize_amount_str()
+  let l:amount_flag = !empty(l:amt_str) ? (' --amount ' . l:amt_str) : ''
   let l:nav_bin_sh = s:shell_quote(s:plugin_root . '/bin/herdr-nav')
   let l:root_sh = s:sanitize_comment(s:shell_quote(s:plugin_root))
   if l:has_custom
@@ -958,6 +1301,8 @@ function! herdr_navigator#config_snippet() abort
               \ ])
       endif
     endfor
+    call s:append_extra_action_snippets(l:lines, 'Resize keymaps', 'resize', l:resize_keymaps, l:nav_bin_sh, l:amount_flag)
+    call s:append_extra_action_snippets(l:lines, 'Swap keymaps', 'swap', l:swap_keymaps, l:nav_bin_sh, '')
     return join(l:lines, "\n")
   endif
 
@@ -987,6 +1332,8 @@ function! herdr_navigator#config_snippet() abort
         \ '# Option 2 (Alternative): direct shell binding without `herdr plugin link`',
         \ '# command = "' . l:opt2_cmd . '" (with type = "shell")',
         \ ])
+  call s:append_extra_action_snippets(l:lines, 'Resize keymaps', 'resize', l:resize_keymaps, l:nav_bin_sh, l:amount_flag)
+  call s:append_extra_action_snippets(l:lines, 'Swap keymaps', 'swap', l:swap_keymaps, l:nav_bin_sh, '')
   return join(l:lines, "\n")
 endfunction
 
