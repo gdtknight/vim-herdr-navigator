@@ -68,6 +68,23 @@ keybinding snippets for `~/.config/herdr/config.toml`.
     Move to the adjacent split in the given direction (respecting `[count]`).
     At a split edge, delegate focus to Herdr TUI (or tmux when configured).
 
+:HerdrResizeLeft                                             *:HerdrResizeLeft*
+:HerdrResizeDown                                             *:HerdrResizeDown*
+:HerdrResizeUp                                                 *:HerdrResizeUp*
+:HerdrResizeRight                                           *:HerdrResizeRight*
+    Resize the active split along the given direction (`[count]` overrides
+    `resize_amount`). Delegates to Herdr `pane.resize` (or `tmux resize-pane`)
+    when no same-axis internal split exists or the internal split cannot grow
+    or shrink further.
+
+:HerdrSwapLeft                                                 *:HerdrSwapLeft*
+:HerdrSwapDown                                                 *:HerdrSwapDown*
+:HerdrSwapUp                                                     *:HerdrSwapUp*
+:HerdrSwapRight                                               *:HerdrSwapRight*
+    Swap the current split's buffer with the adjacent split in the given
+    direction (following focus). At a split edge, delegates to Herdr
+    `pane.swap` (or `tmux swap-pane`).
+
 :HerdrNavigatorConfig                                   *:HerdrNavigatorConfig*
     Print ready-to-paste `config.toml` snippets for `plugin_action` and
     `type = "shell"` configurations using the installed plugin root path.
@@ -82,9 +99,22 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
 
     keymaps                     (table, default: { left = "<C-h>", down = "<C-j>",
                                  up = "<C-k>", right = "<C-l>" })
-        Custom directional keymaps. Set any direction to `false` or `""` to
-        disable it individually. Reflected automatically in
+        Custom directional keymaps. Set any direction to `false`, `""`, or `0`
+        to disable it individually. Reflected automatically in
         `:HerdrNavigatorConfig`.
+
+    resize_keymaps              (table, default: all false)
+    swap_keymaps                (table, default: all false)
+        Opt-in directional keymaps for split/pane resize and swap. Reflected
+        automatically in `:HerdrNavigatorConfig` when configured.
+
+    resize_amount               (number, default: 3)
+        Cell step used for internal split resize and `tmux resize-pane`
+        (1..500; overridden per call by `[count]`).
+
+    herdr_resize_amount         (number|nil, default: nil)
+        Optional float ratio (0.0001..100) passed as `amount` to Herdr
+        `pane.resize`. When `nil`, Herdr's native default step is used.
 
     at_edge                     ("stop" | "wrap", default: "stop")
         Behavior when hitting the outermost pane/split edge:
@@ -130,9 +160,13 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
         Emit at most one warning notification per error key per session.
 
 Classic Vim globals (`g:herdr_navigator_*`):
-    `g:herdr_navigator_no_mappings`        (default: 0)
-    `g:herdr_navigator_keymaps`            (default: <C-h/j/k/l> dict)
-    `g:herdr_navigator_at_edge`            (default: 'stop'; 'stop'|'wrap')
+    `g:herdr_navigator_no_mappings`          (default: 0)
+    `g:herdr_navigator_keymaps`              (default: <C-h/j/k/l> dict)
+    `g:herdr_navigator_resize_keymaps`       (default: {} opt-in)
+    `g:herdr_navigator_swap_keymaps`         (default: {} opt-in)
+    `g:herdr_navigator_resize_amount`        (default: 3)
+    `g:herdr_navigator_herdr_resize_amount`  (default: unset)
+    `g:herdr_navigator_at_edge`              (default: 'stop'; 'stop'|'wrap')
     `g:herdr_navigator_terminal_mode`      (default: 0)
     `g:herdr_navigator_save_on_switch`     (default: 'none'; 0/1/2 accepted)
     `g:herdr_navigator_zoom_behavior`      (default: 'preserve')

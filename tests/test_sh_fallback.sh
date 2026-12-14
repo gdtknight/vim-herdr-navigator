@@ -70,6 +70,14 @@ if [ "$1" = "pane" ] && [ "$2" = "focus" ]; then
   printf '{"id":"f","result":{"type":"pane_focus_direction","focus":{"changed":true,"focused_pane_id":"w1:p2"}}}\n'
   exit 0
 fi
+if [ "$1" = "pane" ] && [ "$2" = "resize" ]; then
+  printf '{"id":"r","result":{"type":"pane_resize","resize":{"changed":true,"pane_id":"w1:p1"}}}\n'
+  exit 0
+fi
+if [ "$1" = "pane" ] && [ "$2" = "swap" ]; then
+  printf '{"id":"s","result":{"type":"pane_swap","swap":{"changed":true,"source_pane_id":"w1:p1","target_pane_id":"w1:p2"}}}\n'
+  exit 0
+fi
 printf '{"id":"ok","result":{"type":"ok"}}\n'
 EOF
 chmod +x "$MOCK_HERDR"
@@ -272,4 +280,47 @@ case "$out" in
 esac
 pass "--at-edge wrap exits early when focused_pane_id is unchanged"
 
-printf '[OK] All 14 POSIX sh fallback router tests passed.\n'
+# 15. --action resize / swap and --amount validation
+reset_log
+out=$(
+  MOCK_LOG="$LOG_FILE" HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --action resize --amount 0.05 right
+)
+grep -Fq "pane resize --direction right --amount 0.05 --pane w1:p1" "$LOG_FILE" || fail "expected pane resize CLI call"
+case "$out" in
+  *'"pane_resize"'*'"changed":true'*) ;;
+  *) fail "unexpected resize JSON output: $out" ;;
+esac
+
+reset_log
+MOCK_LOG="$LOG_FILE" \
+MOCK_PI_JSON='{"id":"1","result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p1","foreground_processes":[{"pid":1,"name":"nvim","argv0":"nvim"}]}}}' \
+HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" --action resize --key alt+l right
+grep -Fq "pane send-keys w1:p1 alt+l" "$LOG_FILE" || fail "expected --key forwarding for resize in nvim"
+
+reset_log
+out_sw=$(
+  MOCK_LOG="$LOG_FILE" HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+    "$SH_ROUTER" --focus-only --action swap left
+)
+grep -Fq "pane swap --direction left --pane w1:p1" "$LOG_FILE" || fail "expected pane swap CLI call"
+case "$out_sw" in
+  *'"pane_swap"'*'"changed":true'*) ;;
+  *) fail "unexpected swap JSON output: $out_sw" ;;
+esac
+
+set +e
+"$SH_ROUTER" --action resize --amount "" left >/dev/null 2>&1
+rc_empty=$?
+"$SH_ROUTER" --action resize --amount 0 left >/dev/null 2>&1
+rc_zero=$?
+"$SH_ROUTER" --action invalid left >/dev/null 2>&1
+rc_act=$?
+set -e
+[ "$rc_empty" -eq 2 ] || fail "empty --amount should exit 2, got $rc_empty"
+[ "$rc_zero" -eq 2 ] || fail "zero --amount should exit 2, got $rc_zero"
+[ "$rc_act" -eq 2 ] || fail "invalid --action should exit 2, got $rc_act"
+pass "--action resize/swap, --key forwarding, and --amount validation"
+
+printf '[OK] All 15 POSIX sh fallback router tests passed.\n'

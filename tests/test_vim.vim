@@ -129,6 +129,45 @@ call herdr_navigator#navigate('left', 1)
 call s:assert(win_getid() == s:w_right, 'at_edge=wrap should wrap leftmost split to rightmost split')
 only
 
+" 8. Resize and swap commands, internal splits, opt-in keymaps, and snippet sync
+call s:assert(exists(':HerdrResizeLeft') == 2, 'HerdrResizeLeft command missing')
+call s:assert(exists(':HerdrSwapRight') == 2, 'HerdrSwapRight command missing')
+let g:herdr_navigator_resize_amount = 4
+let g:herdr_navigator_herdr_resize_amount = 0.05
+let g:herdr_navigator_resize_keymaps = {'left': '<A-h>', 'right': '<A-l>'}
+let g:herdr_navigator_swap_keymaps = {'left': '<A-S-h>', 'right': '<A-S-l>'}
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<A-h>', 'n')), 'resize <A-h> mapping should be registered')
+call s:assert(!empty(maparg('<A-S-h>', 'n')), 'swap <A-S-h> mapping should be registered')
+let s:rs_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:rs_snip, '--action resize --amount 0.05 --key alt+h left') >= 0, 'snippet must include resize command')
+call s:assert(stridx(s:rs_snip, '--action swap --key alt+shift+h left') >= 0, 'snippet must include swap command')
+call s:assert(herdr_navigator#expr_map('left', "\<A-h>", 0, 'bogus') ==# "\<A-h>", 'invalid action must fall back to raw key')
+
+only!
+vsplit
+wincmd h
+let s:rw_left = win_getid()
+let s:rw_before = winwidth(0)
+call herdr_navigator#resize('right', 5)
+call s:assert(winwidth(0) > s:rw_before, 'resize right from left split should widen it')
+
+enew
+let s:buf_a = bufnr('%')
+call setline(1, 'vim-A')
+wincmd l
+let s:rw_right = win_getid()
+enew
+let s:buf_b = bufnr('%')
+call setline(1, 'vim-B')
+call win_gotoid(s:rw_left)
+call herdr_navigator#swap('right')
+call s:assert(winbufnr(win_id2win(s:rw_left)) == s:buf_b, 'swap right must put right buffer in left split')
+call s:assert(winbufnr(win_id2win(s:rw_right)) == s:buf_a, 'swap right must put left buffer in right split')
+call s:assert(win_getid() == s:rw_right, 'focus must follow swapped buffer to target split')
+unlet g:herdr_navigator_resize_keymaps g:herdr_navigator_swap_keymaps g:herdr_navigator_herdr_resize_amount
+only!
+
 if !empty(s:errors)
   call writefile(s:errors, '/dev/stderr')
   cquit 1

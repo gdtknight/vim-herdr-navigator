@@ -42,6 +42,25 @@ set -e
 [ "$rc" -eq 2 ] || fail "Expected exit 2 for invalid at-edge mode, got $rc"
 pass "Invalid at-edge mode rejected with exit 2"
 
+set +e
+./bin/herdr-nav --action bogus left >/dev/null 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 2 ] || fail "Expected exit 2 for invalid action, got $rc"
+
+set +e
+./bin/herdr-nav --action resize --amount 0 left >/dev/null 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 2 ] || fail "Expected exit 2 for zero amount, got $rc"
+
+set +e
+./bin/herdr-nav --action resize --amount 01 left >/dev/null 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 2 ] || fail "Expected exit 2 for leading-zero amount, got $rc"
+pass "Invalid action and amount rejected with exit 2"
+
 # 4. Verify Makefile automatic POSIX sh fallback when CC is missing
 make clean >/dev/null
 make CC=nonexistent-cc-for-test build >/dev/null 2>&1
@@ -62,11 +81,14 @@ pass "POSIX sh fallback rejects invalid direction with exit 2"
 make clean >/dev/null
 make build >/dev/null
 
-# 6. Verify herdr-plugin.toml manifest contains all 4 actions
-for act in 'id = "left"' 'id = "down"' 'id = "up"' 'id = "right"'; do
+# 6. Verify herdr-plugin.toml manifest contains all 12 actions (4 nav + 4 resize + 4 swap)
+for act in \
+  'id = "left"' 'id = "down"' 'id = "up"' 'id = "right"' \
+  'id = "resize_left"' 'id = "resize_down"' 'id = "resize_up"' 'id = "resize_right"' \
+  'id = "swap_left"' 'id = "swap_down"' 'id = "swap_up"' 'id = "swap_right"'; do
   grep -Fq "$act" herdr-plugin.toml || fail "herdr-plugin.toml missing $act"
 done
-pass "herdr-plugin.toml contains all 4 directional actions"
+pass "herdr-plugin.toml contains all 12 nav/resize/swap actions"
 
 # 7. Verify VERSION SSOT matches manifest, C99 binary, C99 fallback macro, and POSIX sh router
 [ -f VERSION ] || fail "VERSION file missing"

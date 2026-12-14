@@ -375,6 +375,59 @@ assert_true(
 )
 pass("internal split wrap with at_edge='wrap'")
 
+-- 6h. Internal split directional resize, swap, opt-in keymaps, and config_snippet sync
+reset_state()
+init.setup({
+  no_mappings = false,
+  resize_amount = 4,
+  herdr_resize_amount = 0.05,
+  resize_keymaps = { left = "<A-h>", down = "<A-j>", up = "<A-k>", right = "<A-l>" },
+  swap_keymaps = { left = "<A-S-h>", down = false, up = false, right = "<A-S-l>" },
+})
+local ah_resize = vim.fn.maparg("<A-h>", "n", false, true)
+assert_eq(ah_resize.expr, 1, "resize_keymaps.<A-h> must register expr mapping")
+assert_eq(
+  init.expr_map("left", "<A-h>", { action = "resize" }),
+  "<Cmd>lua require('herdr_navigator').resize('left')<CR>",
+  "expr_map must support action='resize'"
+)
+assert_eq(
+  init.expr_map("right", "<A-S-l>", { action = "swap" }),
+  "<Cmd>lua require('herdr_navigator').swap('right')<CR>",
+  "expr_map must support action='swap'"
+)
+local rs_snip = init.config_snippet()
+assert_true(rs_snip:find("--action resize --amount 0.05 --key alt+h left", 1, true) ~= nil, "snippet must include resize command")
+assert_true(rs_snip:find("--action swap --key alt+shift+h left", 1, true) ~= nil, "snippet must include swap command")
+for _, k in ipairs({ "<A-h>", "<A-j>", "<A-k>", "<A-l>", "<A-S-h>", "<A-S-l>" }) do
+  pcall(vim.keymap.del, "n", k)
+end
+
+-- Internal split resize & swap behavior
+vim.cmd("silent! only")
+vim.cmd("vsplit")
+vim.cmd("wincmd h")
+local left_w = vim.api.nvim_get_current_win()
+local w_before = vim.api.nvim_win_get_width(left_w)
+init.resize_right({ amount = 5 })
+assert_true(vim.api.nvim_win_get_width(left_w) > w_before, "resize_right from left split should widen it")
+
+vim.cmd("enew")
+local buf_a = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(buf_a, 0, -1, false, { "buffer-A" })
+vim.cmd("wincmd l")
+local right_w = vim.api.nvim_get_current_win()
+vim.cmd("enew")
+local buf_b = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(buf_b, 0, -1, false, { "buffer-B" })
+vim.api.nvim_set_current_win(left_w)
+init.swap_right()
+assert_eq(vim.api.nvim_win_get_buf(left_w), buf_b, "swap_right must move right buffer into left split")
+assert_eq(vim.api.nvim_win_get_buf(right_w), buf_a, "swap_right must move left buffer into right split")
+assert_eq(vim.api.nvim_get_current_win(), right_w, "focus must follow swapped buffer to target split")
+vim.cmd("silent! only!")
+pass("internal split resize/swap, opt-in keymaps, and config_snippet sync")
+
 -- 7. Mock Unix Socket tests (preserve, disable, unzoom, save_on_switch, in-flight guard)
 reset_state()
 local sock_path, reqs, bind_err, stop_srv = start_mock_server(function(req)
@@ -730,6 +783,42 @@ else
   vim.fn.delete(tmp_w)
   stop_w()
   pass("vim.uv socket at_edge='wrap' calls pane.focus and saves buffer")
+
+  -- 7k. vim.uv socket pane.resize (with herdr_resize_amount) and pane.swap
+  reset_state()
+  local sp_rs, reqs_rs, _, stop_rs = start_mock_server(function(req)
+    if req.method == "pane.resize" then
+      return { id = req.id, result = { type = "pane_resize", resize = { changed = true, pane_id = "w1:p1" } } }
+    elseif req.method == "pane.swap" then
+      return {
+        id = req.id,
+        result = { type = "pane_swap", swap = { changed = true, source_pane_id = "w1:p1", target_pane_id = "w1:p2" } },
+      }
+    end
+    return { id = req.id, result = { type = "ok" } }
+  end)
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = sp_rs
+  init.setup({ no_mappings = true, herdr_resize_amount = 0.05 })
+  init.resize_right()
+  assert_true(
+    vim.wait(1000, function() return #reqs_rs == 1 and not herdr_tui.is_in_flight() end, 10),
+    "resize_right at single split must send pane.resize over socket"
+  )
+  assert_eq(reqs_rs[1].method, "pane.resize")
+  assert_eq(reqs_rs[1].params.direction, "right")
+  assert_eq(reqs_rs[1].params.amount, 0.05)
+
+  init.swap_left()
+  assert_true(
+    vim.wait(1000, function() return #reqs_rs == 2 and not herdr_tui.is_in_flight() end, 10),
+    "swap_left at single split must send pane.swap over socket"
+  )
+  assert_eq(reqs_rs[2].method, "pane.swap")
+  assert_eq(reqs_rs[2].params.direction, "left")
+  assert_eq(reqs_rs[2].params.pane_id, "w1:p1")
+  stop_rs()
+  pass("vim.uv socket pane.resize and pane.swap")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
