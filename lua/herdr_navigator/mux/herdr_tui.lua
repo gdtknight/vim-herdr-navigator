@@ -569,17 +569,6 @@ local function parse_action_result(stdout, field_name)
   return payload.changed == true, reason
 end
 
-local function format_amount_arg(amount)
-  if type(amount) ~= "number" or amount ~= amount or amount < 0.0001 or amount > 100 then
-    return nil
-  end
-  local s = string.format("%.6f", amount):gsub("0+$", ""):gsub("%.$", "")
-  if s == "" or s == "0" then
-    return nil
-  end
-  return s
-end
-
 local function run_action_cli_fallback(action, dir, pane_id, amount_str, cfg, complete)
   local herdr_bin = M.resolve_herdr_bin()
   if not herdr_bin then
@@ -652,7 +641,7 @@ local function dispatch_pane_action(action, dir, cfg, herdr_amount, on_done)
   local pane_id = vim.env.HERDR_PANE_ID
   local sock_path = vim.env.HERDR_SOCKET_PATH
   local completed = false
-  local amount_str = (action == "resize") and format_amount_arg(herdr_amount) or nil
+  local amount_str = (action == "resize") and config.format_herdr_amount(herdr_amount) or nil
 
   local function complete(result)
     if completed then

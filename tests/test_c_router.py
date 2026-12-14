@@ -672,7 +672,20 @@ def test_19_action_resize_and_swap() -> None:
     )
     assert proc_sw_direct.returncode == 0, proc_sw_direct.stderr
     assert [r["method"] for r in reqs_sw_direct] == ["pane.swap"], reqs_sw_direct
-    print("[PASS] C99: --action resize/swap and --key forwarding work cleanly")
+
+    # 4. Exact ASCII decimal range & locale-immunity checks for --amount
+    for bad_amt in ("100.000000000000001", "100.000001", "0.000", "01", "101", "-0.5"):
+        proc_bad = run_router(["--action", "resize", "--amount", bad_amt, "left"], {})
+        assert proc_bad.returncode == 2, f"expected exit 2 for amount={bad_amt}, got {proc_bad.returncode}"
+
+    proc_loc, reqs_loc = run_with_server(
+        h,
+        ["--focus-only", "--action", "resize", "--amount", "100.0", "right"],
+        {"HERDR_PANE_ID": "w1:p1", "LC_ALL": "de_DE.UTF-8"},
+    )
+    assert proc_loc.returncode == 0, proc_loc.stderr
+    assert reqs_loc[0]["params"]["amount"] == 100.0, reqs_loc[0]
+    print("[PASS] C99: --action resize/swap, --key forwarding, and exact --amount grammar")
 
 
 def main() -> None:

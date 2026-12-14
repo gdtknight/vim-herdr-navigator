@@ -1086,30 +1086,85 @@ function! herdr_navigator#resize(dir, ...) abort
 endfunction
 
 function! s:swap_internal_split(dir, orig_win) abort
+  if !empty(getcmdwintype())
+    return -1
+  endif
   let l:cur = winnr()
+  if exists('*win_gettype') && win_gettype(l:cur) ==# 'popup'
+    return -1
+  endif
   let l:target_nr = winnr(s:wincmd_map[a:dir])
   if l:target_nr == l:cur
+    return 0
+  endif
+  if exists('*win_gettype') && win_gettype(l:target_nr) ==# 'popup'
     return 0
   endif
   let l:target_win = win_getid(l:target_nr)
   if l:target_win <= 0 || l:target_win == a:orig_win
     return 0
   endif
+  if exists('+winfixbuf') && (getwinvar(l:cur, '&winfixbuf') || getwinvar(l:target_nr, '&winfixbuf'))
+    return -1
+  endif
+
   let l:orig_buf = winbufnr(l:cur)
   let l:target_buf = winbufnr(l:target_nr)
   let l:orig_view = winsaveview()
 
   call win_gotoid(l:target_win)
   let l:target_view = winsaveview()
-  silent! execute 'hide keepalt keepjumps buffer ' . l:orig_buf
-  call winrestview(l:orig_view)
 
-  call win_gotoid(a:orig_win)
-  silent! execute 'hide keepalt keepjumps buffer ' . l:target_buf
-  call winrestview(l:target_view)
+  if l:orig_buf == l:target_buf
+    call winrestview(l:orig_view)
+    call win_gotoid(a:orig_win)
+    call winrestview(l:target_view)
+    call win_gotoid(l:target_win)
+    return l:target_win
+  endif
 
-  call win_gotoid(l:target_win)
-  return l:target_win
+  let l:orig_bh = getbufvar(l:orig_buf, '&bufhidden')
+  let l:target_bh = getbufvar(l:target_buf, '&bufhidden')
+  let l:swapped_ok = 0
+  try
+    call setbufvar(l:orig_buf, '&bufhidden', 'hide')
+    call setbufvar(l:target_buf, '&bufhidden', 'hide')
+
+    silent! execute 'hide keepalt keepjumps buffer ' . l:orig_buf
+    let l:ok1 = (bufnr('%') == l:orig_buf)
+    let l:ok2 = 0
+    if l:ok1
+      call win_gotoid(a:orig_win)
+      silent! execute 'hide keepalt keepjumps buffer ' . l:target_buf
+      let l:ok2 = (bufnr('%') == l:target_buf)
+    endif
+
+    if l:ok1 && l:ok2
+      let l:swapped_ok = 1
+      call winrestview(l:target_view)
+      call win_gotoid(l:target_win)
+      call winrestview(l:orig_view)
+    else
+      call win_gotoid(l:target_win)
+      if bufexists(l:target_buf)
+        silent! execute 'hide keepalt keepjumps buffer ' . l:target_buf
+      endif
+      call win_gotoid(a:orig_win)
+      if bufexists(l:orig_buf)
+        silent! execute 'hide keepalt keepjumps buffer ' . l:orig_buf
+      endif
+      call winrestview(l:orig_view)
+    endif
+  finally
+    if bufexists(l:orig_buf)
+      call setbufvar(l:orig_buf, '&bufhidden', l:orig_bh)
+    endif
+    if bufexists(l:target_buf)
+      call setbufvar(l:target_buf, '&bufhidden', l:target_bh)
+    endif
+  endtry
+
+  return l:swapped_ok ? l:target_win : -1
 endfunction
 
 function! herdr_navigator#swap(dir, ...) abort
@@ -1119,6 +1174,10 @@ function! herdr_navigator#swap(dir, ...) abort
   let l:from_term = a:0 >= 1 ? a:1 : 0
   let l:orig_win = win_getid()
   let l:swapped_win = s:swap_internal_split(a:dir, l:orig_win)
+  if l:swapped_win < 0
+    call s:maybe_restore_term({'from_term': l:from_term, 'orig_win': l:orig_win})
+    return 0
+  endif
   if l:swapped_win > 0
     call s:maybe_restore_term({'from_term': l:from_term, 'orig_win': l:swapped_win})
     return 1

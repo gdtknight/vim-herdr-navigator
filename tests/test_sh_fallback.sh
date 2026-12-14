@@ -315,12 +315,23 @@ set +e
 rc_empty=$?
 "$SH_ROUTER" --action resize --amount 0 left >/dev/null 2>&1
 rc_zero=$?
+"$SH_ROUTER" --action resize --amount 0.000 left >/dev/null 2>&1
+rc_zfrac=$?
+"$SH_ROUTER" --action resize --amount 100.000000000000001 left >/dev/null 2>&1
+rc_over=$?
 "$SH_ROUTER" --action invalid left >/dev/null 2>&1
 rc_act=$?
 set -e
 [ "$rc_empty" -eq 2 ] || fail "empty --amount should exit 2, got $rc_empty"
 [ "$rc_zero" -eq 2 ] || fail "zero --amount should exit 2, got $rc_zero"
+[ "$rc_zfrac" -eq 2 ] || fail "0.000 --amount should exit 2, got $rc_zfrac"
+[ "$rc_over" -eq 2 ] || fail "100.000000000000001 --amount should exit 2, got $rc_over"
 [ "$rc_act" -eq 2 ] || fail "invalid --action should exit 2, got $rc_act"
-pass "--action resize/swap, --key forwarding, and --amount validation"
+
+reset_log
+LC_ALL=de_DE.UTF-8 MOCK_LOG="$LOG_FILE" HERDR_BIN_PATH="$MOCK_HERDR" HERDR_PANE_ID="w1:p1" \
+  "$SH_ROUTER" --focus-only --action resize --amount 0.05 right >/dev/null
+grep -Fq "pane resize --direction right --amount 0.05 --pane w1:p1" "$LOG_FILE" || fail "comma-decimal locale broke --amount 0.05"
+pass "--action resize/swap, --key forwarding, and locale-safe --amount validation"
 
 printf '[OK] All 15 POSIX sh fallback router tests passed.\n'

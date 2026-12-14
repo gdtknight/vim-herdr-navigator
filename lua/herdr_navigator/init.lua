@@ -191,14 +191,8 @@ function M.swap_right(ctx)
 end
 
 local function format_herdr_amount_flag(amount)
-  if type(amount) ~= "number" or amount ~= amount or amount < 0.0001 or amount > 100 then
-    return ""
-  end
-  local s = string.format("%.6f", amount):gsub("0+$", ""):gsub("%.$", "")
-  if s == "" or s == "0" then
-    return ""
-  end
-  return " --amount " .. s
+  local s = config.format_herdr_amount(amount)
+  return s and (" --amount " .. s) or ""
 end
 
 local function append_extra_action_snippets(lines, title, action, keymaps, nav_bin_sh, extra_flags)

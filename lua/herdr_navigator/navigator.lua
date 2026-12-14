@@ -245,6 +245,9 @@ function M.resize(dir, ctx)
 end
 
 local function swap_internal_split(dir, orig_win)
+  if vim.fn.getcmdwintype() ~= "" then
+    return false
+  end
   local wincmd_char = WINCMD_MAP[dir]
   local cur_nr = vim.fn.winnr()
   local target_nr = vim.fn.winnr(wincmd_char)
@@ -264,14 +267,46 @@ local function swap_internal_split(dir, orig_win)
   local ok_ov, orig_view = pcall(vim.api.nvim_win_call, orig_win, vim.fn.winsaveview)
   local ok_tv, target_view = pcall(vim.api.nvim_win_call, target_win, vim.fn.winsaveview)
 
-  local ok1 = pcall(vim.api.nvim_win_set_buf, orig_win, target_buf)
-  if not ok1 then
-    return false
-  end
-  local ok2 = pcall(vim.api.nvim_win_set_buf, target_win, orig_buf)
-  if not ok2 then
-    pcall(vim.api.nvim_win_set_buf, orig_win, orig_buf)
-    return false
+  if orig_buf ~= target_buf then
+    local orig_bh = vim.bo[orig_buf].bufhidden
+    local target_bh = vim.bo[target_buf].bufhidden
+    -- Temporarily pin bufhidden='hide' so swap never wipes bufhidden=wipe/delete/unload
+    -- buffers or fails with E37 when 'nohidden' is active on a modified buffer.
+    pcall(function()
+      vim.bo[orig_buf].bufhidden = "hide"
+      vim.bo[target_buf].bufhidden = "hide"
+    end)
+
+    local ok1 = pcall(vim.api.nvim_win_set_buf, orig_win, target_buf)
+    local ok2 = ok1 and pcall(vim.api.nvim_win_set_buf, target_win, orig_buf)
+    local swapped_ok = ok1
+      and ok2
+      and vim.api.nvim_win_get_buf(orig_win) == target_buf
+      and vim.api.nvim_win_get_buf(target_win) == orig_buf
+
+    if not swapped_ok then
+      if vim.api.nvim_buf_is_valid(orig_buf) then
+        pcall(vim.api.nvim_win_set_buf, orig_win, orig_buf)
+      end
+      if vim.api.nvim_buf_is_valid(target_buf) then
+        pcall(vim.api.nvim_win_set_buf, target_win, target_buf)
+      end
+    end
+
+    if vim.api.nvim_buf_is_valid(orig_buf) then
+      pcall(function()
+        vim.bo[orig_buf].bufhidden = orig_bh
+      end)
+    end
+    if vim.api.nvim_buf_is_valid(target_buf) then
+      pcall(function()
+        vim.bo[target_buf].bufhidden = target_bh
+      end)
+    end
+
+    if not swapped_ok then
+      return false
+    end
   end
 
   if ok_tv and type(target_view) == "table" then

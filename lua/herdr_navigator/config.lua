@@ -246,6 +246,17 @@ function M.reset_for_test()
   warned = {}
 end
 
+function M.format_herdr_amount(amount)
+  if not is_valid_herdr_resize_amount(amount) then
+    return nil
+  end
+  local s = string.format("%.6f", amount):gsub("0+$", ""):gsub("%.$", "")
+  if s == "" or s == "0" then
+    return nil
+  end
+  return s
+end
+
 function M.plugin_root()
   local src = debug.getinfo(1, "S").source
   if src:sub(1, 1) == "@" then

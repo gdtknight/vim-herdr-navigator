@@ -414,17 +414,107 @@ assert_true(vim.api.nvim_win_get_width(left_w) > w_before, "resize_right from le
 
 vim.cmd("enew")
 local buf_a = vim.api.nvim_get_current_buf()
-vim.api.nvim_buf_set_lines(buf_a, 0, -1, false, { "buffer-A" })
+vim.api.nvim_buf_set_lines(buf_a, 0, -1, false, { "buffer-A-1", "buffer-A-2", "buffer-A-3" })
+vim.api.nvim_win_set_cursor(left_w, { 3, 0 })
 vim.cmd("wincmd l")
 local right_w = vim.api.nvim_get_current_win()
 vim.cmd("enew")
 local buf_b = vim.api.nvim_get_current_buf()
-vim.api.nvim_buf_set_lines(buf_b, 0, -1, false, { "buffer-B" })
+vim.api.nvim_buf_set_lines(buf_b, 0, -1, false, { "buffer-B-1", "buffer-B-2" })
+vim.api.nvim_win_set_cursor(right_w, { 2, 0 })
 vim.api.nvim_set_current_win(left_w)
 init.swap_right()
 assert_eq(vim.api.nvim_win_get_buf(left_w), buf_b, "swap_right must move right buffer into left split")
 assert_eq(vim.api.nvim_win_get_buf(right_w), buf_a, "swap_right must move left buffer into right split")
 assert_eq(vim.api.nvim_get_current_win(), right_w, "focus must follow swapped buffer to target split")
+assert_eq(vim.api.nvim_win_get_cursor(right_w)[1], 3, "cursor view must follow swapped orig buffer")
+assert_eq(vim.api.nvim_win_get_cursor(left_w)[1], 2, "cursor view must follow swapped target buffer")
+
+-- Regression: bufhidden=wipe, nofile+delete, nohidden+modified, winfixbuf, and floating window guards
+vim.cmd("silent! only!")
+vim.cmd("vsplit")
+vim.cmd("wincmd h")
+local sw_l = vim.api.nvim_get_current_win()
+vim.cmd("enew")
+local wipe_buf = vim.api.nvim_get_current_buf()
+vim.bo[wipe_buf].bufhidden = "wipe"
+vim.bo[wipe_buf].modified = false
+vim.cmd("wincmd l")
+local sw_r = vim.api.nvim_get_current_win()
+vim.cmd("enew")
+local nofile_buf = vim.api.nvim_get_current_buf()
+vim.bo[nofile_buf].buftype = "nofile"
+vim.bo[nofile_buf].bufhidden = "delete"
+vim.api.nvim_buf_set_lines(nofile_buf, 0, -1, false, { "keep-me" })
+vim.api.nvim_set_current_win(sw_l)
+assert_eq(init.swap_right(), true, "swap with bufhidden=wipe & nofile+delete must succeed")
+assert_true(vim.api.nvim_buf_is_valid(wipe_buf), "bufhidden=wipe buffer must not be wiped during swap")
+assert_eq(vim.bo[wipe_buf].bufhidden, "wipe", "bufhidden=wipe must be restored after swap")
+assert_eq(vim.bo[nofile_buf].bufhidden, "delete", "bufhidden=delete must be restored after swap")
+assert_eq(vim.api.nvim_buf_get_lines(nofile_buf, 0, -1, false)[1], "keep-me", "nofile contents must survive swap")
+
+-- nohidden + modified buffer swap
+local orig_hidden = vim.o.hidden
+vim.o.hidden = false
+vim.cmd("silent! only!")
+vim.cmd("vsplit")
+vim.cmd("wincmd h")
+local nh_l = vim.api.nvim_get_current_win()
+vim.cmd("enew")
+local mod_buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(mod_buf, 0, -1, false, { "unsaved-edit" })
+vim.cmd("wincmd l")
+local nh_r = vim.api.nvim_get_current_win()
+vim.cmd("enew")
+local plain_buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_set_current_win(nh_l)
+assert_eq(init.swap_right(), true, "swap must succeed under nohidden with modified buffer")
+assert_eq(vim.api.nvim_win_get_buf(nh_r), mod_buf, "modified buffer must move to right split under nohidden")
+assert_eq(vim.api.nvim_win_get_buf(nh_l), plain_buf, "plain buffer must move to left split under nohidden")
+vim.o.hidden = orig_hidden
+
+-- winfixbuf guard (Neovim 0.10+)
+if pcall(function() return vim.wo[nh_r].winfixbuf end) then
+  vim.wo[nh_r].winfixbuf = true
+  vim.api.nvim_set_current_win(nh_l)
+  assert_eq(init.swap_right(), false, "swap must refuse when target split has winfixbuf")
+  assert_eq(vim.api.nvim_win_get_buf(nh_l), plain_buf, "left split must remain unchanged on winfixbuf refusal")
+  assert_eq(vim.api.nvim_win_get_buf(nh_r), mod_buf, "right split must remain unchanged on winfixbuf refusal")
+  vim.wo[nh_r].winfixbuf = false
+end
+
+-- Floating window guard for resize & swap
+local fl_buf = vim.api.nvim_create_buf(false, true)
+local fl_win = vim.api.nvim_open_win(fl_buf, true, {
+  relative = "editor",
+  width = 10,
+  height = 3,
+  row = 1,
+  col = 1,
+})
+assert_eq(init.resize_right(), false, "resize must be blocked in floating window")
+assert_eq(init.swap_left(), false, "swap must be blocked in floating window")
+vim.api.nvim_win_close(fl_win, true)
+
+-- Config validation & global bridge for resize/swap options
+reset_state()
+local rs_notify_orig = vim.notify
+vim.notify = function() end
+vim.g.herdr_navigator_resize_amount = 7
+vim.g.herdr_navigator_herdr_resize_amount = 0.25
+vim.g.herdr_navigator_resize_keymaps = { left = "<A-h>" }
+local g_rs_cfg = config.get()
+assert_eq(g_rs_cfg.resize_amount, 7, "g:herdr_navigator_resize_amount must bridge")
+assert_eq(g_rs_cfg.herdr_resize_amount, 0.25, "g:herdr_navigator_herdr_resize_amount must bridge")
+assert_eq(g_rs_cfg.resize_keymaps.left, "<A-h>", "g:herdr_navigator_resize_keymaps must bridge")
+vim.g.herdr_navigator_resize_amount = nil
+vim.g.herdr_navigator_herdr_resize_amount = nil
+vim.g.herdr_navigator_resize_keymaps = nil
+local bad_rs = config.apply({ no_mappings = true, resize_amount = 0 / 0, herdr_resize_amount = 101 })
+assert_eq(bad_rs.resize_amount, 3, "NaN resize_amount must fall back to 3")
+assert_eq(bad_rs.herdr_resize_amount, nil, "out-of-range herdr_resize_amount must be ignored")
+vim.notify = rs_notify_orig
+
 vim.cmd("silent! only!")
 pass("internal split resize/swap, opt-in keymaps, and config_snippet sync")
 
@@ -819,6 +909,66 @@ else
   assert_eq(reqs_rs[2].params.pane_id, "w1:p1")
   stop_rs()
   pass("vim.uv socket pane.resize and pane.swap")
+
+  -- 7l. Tier 2 router fallback for resize/swap and tmux resize/swap
+  reset_state()
+  local mock_dir = vim.fn.tempname()
+  vim.fn.mkdir(mock_dir, "p")
+  local mock_log = mock_dir .. "/calls.log"
+  local mock_herdr = mock_dir .. "/herdr"
+  local mock_tmux = mock_dir .. "/tmux"
+  vim.fn.writefile({
+    "#!/bin/sh",
+    'printf "%s\\n" "$*" >> "' .. mock_log .. '"',
+    'printf \'{"id":"ok","result":{"type":"ok"}}\\n\'',
+  }, mock_herdr)
+  vim.fn.writefile({
+    "#!/bin/sh",
+    'printf "tmux %s\\n" "$*" >> "' .. mock_log .. '"',
+  }, mock_tmux)
+  vim.fn.setfperm(mock_herdr, "rwxr-xr-x")
+  vim.fn.setfperm(mock_tmux, "rwxr-xr-x")
+
+  vim.env.HERDR_PANE_ID = "w1:p1"
+  vim.env.HERDR_SOCKET_PATH = nil
+  vim.env.HERDR_BIN_PATH = mock_herdr
+  init.setup({ no_mappings = true, herdr_resize_amount = 0.1 })
+  init.resize_right()
+  assert_true(
+    vim.wait(2000, function()
+      return not herdr_tui.is_in_flight() and vim.fn.filereadable(mock_log) == 1
+    end, 20),
+    "Tier 2 resize fallback must invoke herdr CLI"
+  )
+  init.swap_left()
+  assert_true(
+    vim.wait(2000, function()
+      return not herdr_tui.is_in_flight() and #vim.fn.readfile(mock_log) >= 2
+    end, 20),
+    "Tier 2 swap fallback must invoke herdr CLI"
+  )
+  local log_lines = vim.fn.readfile(mock_log)
+  assert_true(log_lines[1]:find("pane resize --direction right --amount 0.1 --pane w1:p1", 1, true) ~= nil, "Tier 2 resize args")
+  assert_true(log_lines[2]:find("pane swap --direction left --pane w1:p1", 1, true) ~= nil, "Tier 2 swap args")
+
+  -- tmux.resize & tmux.swap fallback
+  local orig_path = vim.env.PATH
+  vim.env.PATH = mock_dir .. ":" .. (orig_path or "")
+  vim.env.HERDR_PANE_ID = nil
+  vim.env.TMUX = "/tmp/tmux-1000/default,123,0"
+  init.setup({ no_mappings = true, resize_amount = 6 })
+  init.resize_down()
+  init.swap_up()
+  assert_true(
+    vim.wait(2000, function() return #vim.fn.readfile(mock_log) >= 4 end, 20),
+    "tmux resize and swap must invoke tmux binary"
+  )
+  local all_lines = table.concat(vim.fn.readfile(mock_log), "\n")
+  assert_true(all_lines:find("tmux resize-pane -D 6", 1, true) ~= nil, "tmux resize-pane -D 6 expected")
+  assert_true(all_lines:find("tmux swap-pane -s . -t {up-of}", 1, true) ~= nil, "tmux swap-pane -t {up-of} expected")
+  vim.env.PATH = orig_path
+  vim.fn.delete(mock_dir, "rf")
+  pass("Tier 2 resize/swap fallback and tmux resize/swap")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
