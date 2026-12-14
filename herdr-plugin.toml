@@ -28,3 +28,51 @@ id = "right"
 title = "Navigate right (Vim/Herdr)"
 contexts = ["global"]
 command = ["bin/herdr-nav", "right"]
+
+[[actions]]
+id = "resize_left"
+title = "Resize pane left (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "resize", "left"]
+
+[[actions]]
+id = "resize_down"
+title = "Resize pane down (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "resize", "down"]
+
+[[actions]]
+id = "resize_up"
+title = "Resize pane up (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "resize", "up"]
+
+[[actions]]
+id = "resize_right"
+title = "Resize pane right (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "resize", "right"]
+
+[[actions]]
+id = "swap_left"
+title = "Swap pane left (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "swap", "left"]
+
+[[actions]]
+id = "swap_down"
+title = "Swap pane down (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "swap", "down"]
+
+[[actions]]
+id = "swap_up"
+title = "Swap pane up (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "swap", "up"]
+
+[[actions]]
+id = "swap_right"
+title = "Swap pane right (Herdr)"
+contexts = ["global"]
+command = ["bin/herdr-nav", "--action", "swap", "right"]
