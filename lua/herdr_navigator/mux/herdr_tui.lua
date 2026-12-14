@@ -549,4 +549,167 @@ function M.navigate(dir, cfg, on_done)
   return true
 end
 
+local function parse_action_result(stdout, field_name)
+  if type(stdout) ~= "string" or stdout == "" then
+    return true, nil
+  end
+  local first_line = stdout:match("^([^\n]+)")
+  if not first_line then
+    return true, nil
+  end
+  local ok, decoded = pcall(vim.json.decode, first_line)
+  if not ok or type(decoded) ~= "table" then
+    return true, nil
+  end
+  local payload = type(decoded.result) == "table" and decoded.result[field_name] or nil
+  if type(payload) ~= "table" then
+    return true, nil
+  end
+  local reason = type(payload.reason) == "string" and payload.reason or nil
+  return payload.changed == true, reason
+end
+
+local function format_amount_arg(amount)
+  if type(amount) ~= "number" or amount ~= amount or amount < 0.0001 or amount > 100 then
+    return nil
+  end
+  local s = string.format("%.6f", amount):gsub("0+$", ""):gsub("%.$", "")
+  if s == "" or s == "0" then
+    return nil
+  end
+  return s
+end
+
+local function run_action_cli_fallback(action, dir, pane_id, amount_str, cfg, complete)
+  local herdr_bin = M.resolve_herdr_bin()
+  if not herdr_bin then
+    record_error(cfg, "no_herdr_bin", "no usable herdr binary found (HERDR_BIN_PATH stale and herdr not on PATH)")
+    complete({ ok = false, changed = false, reason = "no_herdr_bin" })
+    return
+  end
+
+  local argv = { herdr_bin, "pane", action, "--direction", dir }
+  if action == "resize" and amount_str then
+    argv[#argv + 1] = "--amount"
+    argv[#argv + 1] = amount_str
+  end
+  argv[#argv + 1] = "--pane"
+  argv[#argv + 1] = pane_id
+
+  local ok_sys, sys_err = pcall(vim.system, argv, { text = true, timeout = CLI_TIMEOUT_MS }, function(res)
+    if res.code ~= 0 then
+      local err_msg = (res.stderr and res.stderr ~= "") and vim.trim(res.stderr) or ("exit " .. tostring(res.code))
+      record_error(cfg, "cli_" .. action .. "_failed", "herdr pane " .. action .. " failed: " .. err_msg)
+      complete({ ok = false, changed = false, reason = "cli_error" })
+      return
+    end
+    local changed, reason = parse_action_result(res.stdout, action)
+    complete({ ok = true, changed = changed, reason = reason })
+  end)
+  if not ok_sys then
+    record_error(cfg, "cli_spawn_failed", "herdr CLI spawn failed: " .. tostring(sys_err))
+    complete({ ok = false, changed = false, reason = "spawn_failed" })
+  end
+end
+
+local function run_action_router_or_cli(action, dir, pane_id, amount_str, cfg, complete)
+  local router_bin = M.resolve_router_bin()
+  if router_bin then
+    local argv = { router_bin, "--focus-only", "--action", action }
+    if action == "resize" and amount_str then
+      argv[#argv + 1] = "--amount"
+      argv[#argv + 1] = amount_str
+    end
+    argv[#argv + 1] = dir
+    local ok_sys = pcall(vim.system, argv, { text = true, timeout = CLI_TIMEOUT_MS }, function(res)
+      if res.code == 0 then
+        local changed, reason = parse_action_result(res.stdout, action)
+        complete({ ok = true, changed = changed, reason = reason })
+        return
+      end
+      vim.schedule(function()
+        run_action_cli_fallback(action, dir, pane_id, amount_str, cfg, complete)
+      end)
+    end)
+    if ok_sys then
+      return
+    end
+  end
+  run_action_cli_fallback(action, dir, pane_id, amount_str, cfg, complete)
+end
+
+local function dispatch_pane_action(action, dir, cfg, herdr_amount, on_done)
+  if state.in_flight then
+    if on_done then
+      vim.schedule(function()
+        on_done({ ok = false, changed = false, reason = "in_flight" })
+      end)
+    end
+    return false
+  end
+  state.in_flight = true
+
+  local pane_id = vim.env.HERDR_PANE_ID
+  local sock_path = vim.env.HERDR_SOCKET_PATH
+  local completed = false
+  local amount_str = (action == "resize") and format_amount_arg(herdr_amount) or nil
+
+  local function complete(result)
+    if completed then
+      return
+    end
+    completed = true
+    state.in_flight = false
+    if on_done then
+      vim.schedule(function()
+        on_done(result)
+      end)
+    end
+  end
+
+  if not sock_path or sock_path == "" then
+    run_action_router_or_cli(action, dir, pane_id, amount_str, cfg, complete)
+    return true
+  end
+
+  local params = { direction = dir, pane_id = pane_id }
+  if action == "resize" and amount_str then
+    params.amount = tonumber(amount_str)
+  end
+  local req = {
+    id = action,
+    method = "pane." .. action,
+    params = params,
+  }
+  M.socket_rpc(sock_path, req, cfg.socket_timeout_ms, function(resp, err)
+    if err then
+      run_action_router_or_cli(action, dir, pane_id, amount_str, cfg, complete)
+      return
+    end
+    if has_rpc_error(resp) then
+      record_error(cfg, "socket_" .. action .. "_err", "pane." .. action .. " error: " .. vim.json.encode(resp.error))
+      complete({ ok = false, changed = false, reason = "server_error" })
+      return
+    end
+    local payload = type(resp.result) == "table" and resp.result[action] or nil
+    local changed = type(payload) == "table" and payload.changed == true
+    local reason = type(payload) == "table" and type(payload.reason) == "string" and payload.reason or nil
+    complete({ ok = true, changed = changed, reason = reason })
+  end)
+
+  return true
+end
+
+function M.resize(dir, cfg, opts, on_done)
+  local herdr_amount = type(opts) == "table" and opts.herdr_amount or nil
+  if herdr_amount == nil then
+    herdr_amount = cfg.herdr_resize_amount
+  end
+  return dispatch_pane_action("resize", dir, cfg, herdr_amount, on_done)
+end
+
+function M.swap(dir, cfg, on_done)
+  return dispatch_pane_action("swap", dir, cfg, nil, on_done)
+end
+
 return M

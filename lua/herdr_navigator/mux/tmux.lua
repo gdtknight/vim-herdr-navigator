@@ -14,6 +14,13 @@ local TMUX_SELECT_FLAG = {
   right = "-R",
 }
 
+local TMUX_SWAP_TARGET = {
+  left = "{left-of}",
+  down = "{down-of}",
+  up = "{up-of}",
+  right = "{right-of}",
+}
+
 local function finish(on_done, result)
   if on_done then
     vim.schedule(function()
@@ -55,6 +62,70 @@ function M.navigate(dir, cfg, on_done)
   local ok_sys = pcall(vim.system, { tmux_bin, "select-pane", flag }, { text = true, timeout = 3000 }, function(res)
     finish(on_done, { ok = res.code == 0, changed = res.code == 0 })
   end)
+  if not ok_sys then
+    finish(on_done, { ok = false, changed = false, reason = "spawn_failed" })
+    return false
+  end
+  return true
+end
+
+function M.resize(dir, cfg, opts, on_done)
+  if not cfg.tmux_fallback then
+    finish(on_done, { ok = true, changed = false, reason = "tmux_disabled" })
+    return false
+  end
+  local flag = TMUX_SELECT_FLAG[dir]
+  if not flag then
+    finish(on_done, { ok = false, changed = false, reason = "invalid_direction" })
+    return false
+  end
+  local tmux_bin = vim.fn.exepath("tmux")
+  if not tmux_bin or tmux_bin == "" then
+    finish(on_done, { ok = false, changed = false, reason = "no_tmux_bin" })
+    return false
+  end
+  local raw_amt = type(opts) == "table" and opts.amount or cfg.resize_amount
+  local amount = (type(raw_amt) == "number" and raw_amt == raw_amt and raw_amt >= 1 and raw_amt <= 500)
+      and math.floor(raw_amt)
+    or 3
+  local ok_sys = pcall(
+    vim.system,
+    { tmux_bin, "resize-pane", flag, tostring(amount) },
+    { text = true, timeout = 3000 },
+    function(res)
+      finish(on_done, { ok = res.code == 0, changed = res.code == 0 })
+    end
+  )
+  if not ok_sys then
+    finish(on_done, { ok = false, changed = false, reason = "spawn_failed" })
+    return false
+  end
+  return true
+end
+
+function M.swap(dir, cfg, on_done)
+  if not cfg.tmux_fallback then
+    finish(on_done, { ok = true, changed = false, reason = "tmux_disabled" })
+    return false
+  end
+  local target = TMUX_SWAP_TARGET[dir]
+  if not target then
+    finish(on_done, { ok = false, changed = false, reason = "invalid_direction" })
+    return false
+  end
+  local tmux_bin = vim.fn.exepath("tmux")
+  if not tmux_bin or tmux_bin == "" then
+    finish(on_done, { ok = false, changed = false, reason = "no_tmux_bin" })
+    return false
+  end
+  local ok_sys = pcall(
+    vim.system,
+    { tmux_bin, "swap-pane", "-s", ".", "-t", target },
+    { text = true, timeout = 3000 },
+    function(res)
+      finish(on_done, { ok = res.code == 0, changed = res.code == 0 })
+    end
+  )
   if not ok_sys then
     finish(on_done, { ok = false, changed = false, reason = "spawn_failed" })
     return false

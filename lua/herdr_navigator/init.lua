@@ -150,6 +150,114 @@ function M.right(ctx)
   return navigator.navigate("right", ctx)
 end
 
+function M.resize(dir, ctx)
+  return navigator.resize(dir, ctx)
+end
+
+function M.resize_left(ctx)
+  return navigator.resize("left", ctx)
+end
+
+function M.resize_down(ctx)
+  return navigator.resize("down", ctx)
+end
+
+function M.resize_up(ctx)
+  return navigator.resize("up", ctx)
+end
+
+function M.resize_right(ctx)
+  return navigator.resize("right", ctx)
+end
+
+function M.swap(dir, ctx)
+  return navigator.swap(dir, ctx)
+end
+
+function M.swap_left(ctx)
+  return navigator.swap("left", ctx)
+end
+
+function M.swap_down(ctx)
+  return navigator.swap("down", ctx)
+end
+
+function M.swap_up(ctx)
+  return navigator.swap("up", ctx)
+end
+
+function M.swap_right(ctx)
+  return navigator.swap("right", ctx)
+end
+
+local function format_herdr_amount_flag(amount)
+  if type(amount) ~= "number" or amount ~= amount or amount < 0.0001 or amount > 100 then
+    return ""
+  end
+  local s = string.format("%.6f", amount):gsub("0+$", ""):gsub("%.$", "")
+  if s == "" or s == "0" then
+    return ""
+  end
+  return " --amount " .. s
+end
+
+local function append_extra_action_snippets(lines, title, action, keymaps, nav_bin_sh, extra_flags)
+  if type(keymaps) ~= "table" then
+    return
+  end
+  local dirs = { "left", "down", "up", "right" }
+  local any = false
+  for _, dir in ipairs(dirs) do
+    if type(keymaps[dir]) == "string" and keymaps[dir] ~= "" then
+      any = true
+      break
+    end
+  end
+  if not any then
+    return
+  end
+
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "# " .. title .. ' (type = "shell" with --action ' .. action .. ")"
+  for _, dir in ipairs(dirs) do
+    local lhs = keymaps[dir]
+    if type(lhs) == "string" and lhs ~= "" then
+      local hk = vim_key_to_herdr_key(lhs)
+      if hk then
+        local cmd = string.format(
+          "%s --action %s%s --key %s %s",
+          nav_bin_sh,
+          action,
+          extra_flags,
+          shell_quote(hk),
+          dir
+        )
+        lines[#lines + 1] = "[[keys.command]]"
+        lines[#lines + 1] = string.format('key = "%s"', escape_toml_string(hk))
+        lines[#lines + 1] = 'type = "shell"'
+        lines[#lines + 1] = string.format('command = "%s"', escape_toml_string(cmd))
+        lines[#lines + 1] = ""
+      else
+        local safe_raw = sanitize_comment(lhs)
+        local tmpl_cmd = sanitize_comment(
+          escape_toml_string(string.format("%s --action %s%s --key <herdr-key> %s", nav_bin_sh, action, extra_flags, dir))
+        )
+        lines[#lines + 1] = string.format(
+          "# WARNING: '%s' (%s %s) could not be mapped to a Herdr key automatically; replace <herdr-key>:",
+          safe_raw,
+          action,
+          dir
+        )
+        lines[#lines + 1] = "# [[keys.command]]"
+        lines[#lines + 1] = '# key = "<herdr-key>"'
+        lines[#lines + 1] = '# type = "shell"'
+        lines[#lines + 1] = string.format('# command = "%s"', tmpl_cmd)
+        lines[#lines + 1] = ""
+      end
+    end
+  end
+end
+
 function M.config_snippet()
   local root = config.plugin_root()
   local cfg = config.get()
@@ -177,6 +285,7 @@ function M.config_snippet()
   local at_edge_flag = cfg.at_edge == "wrap" and " --at-edge wrap" or ""
   local nav_bin_sh = shell_quote(root .. "/bin/herdr-nav")
   local root_sh = sanitize_comment(shell_quote(root))
+  local amount_flag = format_herdr_amount_flag(cfg.herdr_resize_amount)
   if has_custom_keys then
     local lines = {
       '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
@@ -209,6 +318,8 @@ function M.config_snippet()
         lines[#lines + 1] = ""
       end
     end
+    append_extra_action_snippets(lines, "Resize keymaps", "resize", cfg.resize_keymaps, nav_bin_sh, amount_flag)
+    append_extra_action_snippets(lines, "Swap keymaps", "swap", cfg.swap_keymaps, nav_bin_sh, "")
     return table.concat(lines, "\n")
   end
 
@@ -237,6 +348,8 @@ function M.config_snippet()
   )
   lines[#lines + 1] = "# Option 2 (Alternative): direct shell binding without `herdr plugin link`"
   lines[#lines + 1] = string.format('# command = "%s" (with type = "shell")', opt2_cmd)
+  append_extra_action_snippets(lines, "Resize keymaps", "resize", cfg.resize_keymaps, nav_bin_sh, amount_flag)
+  append_extra_action_snippets(lines, "Swap keymaps", "swap", cfg.swap_keymaps, nav_bin_sh, "")
   return table.concat(lines, "\n")
 end
 

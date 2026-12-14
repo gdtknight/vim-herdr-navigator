@@ -13,6 +13,8 @@ local BOOL_OPTIONS = {
   "notify_once",
 }
 
+local EMPTY_KEYMAPS = { left = false, down = false, up = false, right = false }
+
 M.DEFAULTS = {
   no_mappings = false,
   terminal_mode = false,
@@ -22,6 +24,20 @@ M.DEFAULTS = {
     up = "<C-k>",
     right = "<C-l>",
   },
+  resize_keymaps = {
+    left = false,
+    down = false,
+    up = false,
+    right = false,
+  },
+  swap_keymaps = {
+    left = false,
+    down = false,
+    up = false,
+    right = false,
+  },
+  resize_amount = 3,
+  herdr_resize_amount = nil,
   at_edge = "stop",
   save_on_switch = "none",
   zoom_behavior = "preserve",
@@ -68,6 +84,18 @@ local function read_globals()
   if type(vim.g.herdr_navigator_keymaps) == "table" then
     g.keymaps = vim.g.herdr_navigator_keymaps
   end
+  if type(vim.g.herdr_navigator_resize_keymaps) == "table" then
+    g.resize_keymaps = vim.g.herdr_navigator_resize_keymaps
+  end
+  if type(vim.g.herdr_navigator_swap_keymaps) == "table" then
+    g.swap_keymaps = vim.g.herdr_navigator_swap_keymaps
+  end
+  if vim.g.herdr_navigator_resize_amount ~= nil then
+    g.resize_amount = vim.g.herdr_navigator_resize_amount
+  end
+  if vim.g.herdr_navigator_herdr_resize_amount ~= nil then
+    g.herdr_resize_amount = vim.g.herdr_navigator_herdr_resize_amount
+  end
   if vim.g.herdr_navigator_at_edge ~= nil then
     g.at_edge = vim.g.herdr_navigator_at_edge
   end
@@ -106,10 +134,21 @@ local function is_valid_timeout_ms(v)
   return type(v) == "number" and v == v and v >= 1 and v < math.huge
 end
 
-local function validate_keymaps(raw)
+local function is_valid_resize_amount(v)
+  return type(v) == "number" and v == v and v >= 1 and v <= 500
+end
+
+local function is_valid_herdr_resize_amount(v)
+  return type(v) == "number" and v == v and v >= 0.0001 and v <= 100
+end
+
+local function validate_keymaps(raw, defaults, opt_name)
+  if raw == nil or raw == false then
+    return vim.deepcopy(defaults)
+  end
   if type(raw) ~= "table" then
-    warn_once("keymaps", "invalid keymaps; defaulting to <C-h/j/k/l>")
-    return vim.deepcopy(M.DEFAULTS.keymaps)
+    warn_once(opt_name, "invalid " .. opt_name .. "; falling back to defaults")
+    return vim.deepcopy(defaults)
   end
   local out = {}
   for _, dir in ipairs(KEYMAP_DIRS) do
@@ -119,10 +158,10 @@ local function validate_keymaps(raw)
     elseif type(v) == "string" then
       out[dir] = v
     elseif v == nil then
-      out[dir] = M.DEFAULTS.keymaps[dir]
+      out[dir] = defaults[dir]
     else
-      warn_once("keymaps_" .. dir, "invalid keymaps." .. dir .. "; defaulting to " .. M.DEFAULTS.keymaps[dir])
-      out[dir] = M.DEFAULTS.keymaps[dir]
+      warn_once(opt_name .. "_" .. dir, "invalid " .. opt_name .. "." .. dir .. "; using default")
+      out[dir] = defaults[dir]
     end
   end
   return out
@@ -135,7 +174,19 @@ local function validate(cfg)
       cfg[key] = M.DEFAULTS[key]
     end
   end
-  cfg.keymaps = validate_keymaps(cfg.keymaps)
+  cfg.keymaps = validate_keymaps(cfg.keymaps, M.DEFAULTS.keymaps, "keymaps")
+  cfg.resize_keymaps = validate_keymaps(cfg.resize_keymaps, EMPTY_KEYMAPS, "resize_keymaps")
+  cfg.swap_keymaps = validate_keymaps(cfg.swap_keymaps, EMPTY_KEYMAPS, "swap_keymaps")
+  if not is_valid_resize_amount(cfg.resize_amount) then
+    warn_once("resize_amount", "invalid resize_amount; defaulting to " .. tostring(M.DEFAULTS.resize_amount))
+    cfg.resize_amount = M.DEFAULTS.resize_amount
+  else
+    cfg.resize_amount = math.floor(cfg.resize_amount)
+  end
+  if cfg.herdr_resize_amount ~= nil and not is_valid_herdr_resize_amount(cfg.herdr_resize_amount) then
+    warn_once("herdr_resize_amount", "invalid herdr_resize_amount; ignoring override")
+    cfg.herdr_resize_amount = nil
+  end
   if not VALID_AT_EDGE[cfg.at_edge] then
     warn_once("at_edge", "invalid at_edge; defaulting to 'stop'")
     cfg.at_edge = "stop"
