@@ -676,6 +676,49 @@ endwhile
             srv.stop()
 
 
+def test_11_vim_socket_resize_and_swap() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "herdr.sock"
+
+        def h(req):
+            if req["method"] == "pane.resize":
+                return {"id": req["id"], "result": {"type": "pane_resize", "resize": {"changed": True, "pane_id": "w1:p1"}}}
+            if req["method"] == "pane.swap":
+                return {
+                    "id": req["id"],
+                    "result": {"type": "pane_swap", "swap": {"changed": True, "source_pane_id": "w1:p1", "target_pane_id": "w1:p2"}},
+                }
+            return {"id": req["id"], "result": {"type": "ok"}}
+
+        srv = MockHerdrServer(sock, h)
+        srv.start()
+        try:
+            script = """
+let g:herdr_navigator_herdr_resize_amount = 0.05
+call herdr_navigator#resize('right', 3)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+call herdr_navigator#swap('left')
+let i = 0
+while herdr_navigator#is_in_flight() && i < 100
+  sleep 10m
+  let i += 1
+endwhile
+"""
+            proc = run_vim_script(script, {"HERDR_PANE_ID": "w1:p1", "HERDR_SOCKET_PATH": str(sock)})
+            assert proc.returncode == 0, proc.stderr
+            assert [r["method"] for r in srv.requests] == ["pane.resize", "pane.swap"], srv.requests
+            assert srv.requests[0]["params"]["direction"] == "right"
+            assert abs(srv.requests[0]["params"]["amount"] - 0.05) < 1e-6
+            assert srv.requests[1]["params"] == {"direction": "left", "pane_id": "w1:p1"}
+            print("[PASS] vim-socket: Tier 1 pane.resize and pane.swap over socket")
+        finally:
+            srv.stop()
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -699,7 +742,8 @@ def main() -> None:
     test_08_vim_null_result_and_bufhidden_wipe_safety()
     test_09_vim_newline_only_cli_output_no_e684()
     test_10_vim_socket_at_edge_wrap()
-    print("[OK] All 10 Classic Vim socket integration tests passed.")
+    test_11_vim_socket_resize_and_swap()
+    print("[OK] All 11 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":

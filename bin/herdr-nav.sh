@@ -3,13 +3,15 @@ set -eu
 
 HERDR_NAV_VERSION="0.1.0"
 FOCUS_ONLY=0
+ACTION="focus"
+AMOUNT=""
 KEY_OVERRIDE=""
 ZOOM_MODE="${HERDR_NAV_ZOOM_BEHAVIOR:-preserve}"
 AT_EDGE="${HERDR_NAV_AT_EDGE:-stop}"
 DIRECTION=""
 
 usage() {
-  printf 'Usage: herdr-nav [--focus-only] [--key <key>] [--zoom <preserve|disable|unzoom>] [--at-edge <stop|wrap>] <left|down|up|right>\n'
+  printf 'Usage: herdr-nav [--focus-only] [--action <focus|resize|swap>] [--amount <float>] [--key <key>] [--zoom <preserve|disable|unzoom>] [--at-edge <stop|wrap>] <left|down|up|right>\n'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -25,6 +27,22 @@ while [ "$#" -gt 0 ]; do
     --focus-only)
       FOCUS_ONLY=1
       shift
+      ;;
+    --action)
+      if [ "$#" -lt 2 ]; then
+        printf 'herdr-nav: --action requires a value\n' >&2
+        exit 2
+      fi
+      ACTION="$2"
+      shift 2
+      ;;
+    --amount)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        printf 'herdr-nav: --amount requires a non-empty value\n' >&2
+        exit 2
+      fi
+      AMOUNT="$2"
+      shift 2
       ;;
     --key)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then
@@ -93,6 +111,21 @@ case "$AT_EDGE" in
     ;;
 esac
 
+case "$ACTION" in
+  focus|resize|swap) ;;
+  *)
+    printf 'herdr-nav: invalid action: %s\n' "$ACTION" >&2
+    exit 2
+    ;;
+esac
+
+if [ -n "$AMOUNT" ]; then
+  if [ "${#AMOUNT}" -gt 32 ] || ! LC_ALL=C HERDR_NAV_AWK_AMOUNT="$AMOUNT" awk 'BEGIN { a = ENVIRON["HERDR_NAV_AWK_AMOUNT"]; if (a !~ /^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]?(\.[0-9]+)?|100(\.0+)?)$/) exit 1 }' </dev/null; then
+    printf 'herdr-nav: invalid amount: %s\n' "$AMOUNT" >&2
+    exit 2
+  fi
+fi
+
 opposite_dir() {
   case "$1" in
     left)  printf 'right' ;;
@@ -102,7 +135,11 @@ opposite_dir() {
   esac
 }
 
-KEY="${KEY_OVERRIDE:-$DEFAULT_KEY}"
+if [ "$ACTION" = "focus" ]; then
+  KEY="${KEY_OVERRIDE:-$DEFAULT_KEY}"
+else
+  KEY="$KEY_OVERRIDE"
+fi
 
 # Stale HERDR_BIN_PATH guard (handles `herdr update` deleted binary inode)
 HERDR_BIN="${HERDR_BIN_PATH:-}"
@@ -314,8 +351,8 @@ parse_json_awk() {
   '
 }
 
-# Step 1: Process detection (unless --focus-only)
-if [ "$FOCUS_ONLY" -eq 0 ]; then
+# Step 1: Process detection (unless --focus-only or non-focus without --key)
+if [ "$FOCUS_ONLY" -eq 0 ] && [ -n "$KEY" ]; then
   if [ -n "$PANE_ID" ]; then
     pi_out=$("$HERDR_BIN" pane process-info --pane "$PANE_ID")
   else
@@ -336,6 +373,38 @@ if [ "$FOCUS_ONLY" -eq 0 ]; then
     "$HERDR_BIN" pane send-keys "$target_pane" "$KEY" >/dev/null
     exit 0
   fi
+fi
+
+# Step 1b: Direct resize / swap actions
+if [ "$ACTION" = "resize" ]; then
+  set -- pane resize --direction "$DIRECTION"
+  if [ -n "$AMOUNT" ]; then
+    set -- "$@" --amount "$AMOUNT"
+  fi
+  if [ -n "$PANE_ID" ]; then
+    set -- "$@" --pane "$PANE_ID"
+  else
+    set -- "$@" --current
+  fi
+  if [ "$FOCUS_ONLY" -eq 1 ]; then
+    exec "$HERDR_BIN" "$@"
+  fi
+  "$HERDR_BIN" "$@" >/dev/null
+  exit 0
+fi
+
+if [ "$ACTION" = "swap" ]; then
+  set -- pane swap --direction "$DIRECTION"
+  if [ -n "$PANE_ID" ]; then
+    set -- "$@" --pane "$PANE_ID"
+  else
+    set -- "$@" --current
+  fi
+  if [ "$FOCUS_ONLY" -eq 1 ]; then
+    exec "$HERDR_BIN" "$@"
+  fi
+  "$HERDR_BIN" "$@" >/dev/null
+  exit 0
 fi
 
 # Step 2: Optional zoom handling

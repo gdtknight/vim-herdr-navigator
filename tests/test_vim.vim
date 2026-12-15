@@ -129,6 +129,137 @@ call herdr_navigator#navigate('left', 1)
 call s:assert(win_getid() == s:w_right, 'at_edge=wrap should wrap leftmost split to rightmost split')
 only
 
+" 8. Resize and swap commands, internal splits, opt-in keymaps, and snippet sync
+call s:assert(exists(':HerdrResizeLeft') == 2, 'HerdrResizeLeft command missing')
+call s:assert(exists(':HerdrSwapRight') == 2, 'HerdrSwapRight command missing')
+let g:herdr_navigator_resize_amount = 4
+let g:herdr_navigator_herdr_resize_amount = 0.05
+let g:herdr_navigator_resize_keymaps = {'left': '<A-h>', 'right': '<A-l>'}
+let g:herdr_navigator_swap_keymaps = {'left': '<A-S-h>', 'right': '<A-S-l>'}
+call herdr_navigator#apply_default_mappings()
+call s:assert(!empty(maparg('<A-h>', 'n')), 'resize <A-h> mapping should be registered')
+call s:assert(!empty(maparg('<A-S-h>', 'n')), 'swap <A-S-h> mapping should be registered')
+let s:rs_snip = herdr_navigator#config_snippet()
+call s:assert(stridx(s:rs_snip, '--action resize --amount 0.05 --key alt+h left') >= 0, 'snippet must include resize command')
+call s:assert(stridx(s:rs_snip, '--action swap --key alt+shift+h left') >= 0, 'snippet must include swap command')
+call s:assert(herdr_navigator#expr_map('left', "\<A-h>", 0, 'bogus') ==# "\<A-h>", 'invalid action must fall back to raw key')
+
+only!
+vsplit
+wincmd h
+let s:rw_left = win_getid()
+let s:rw_before = winwidth(0)
+call herdr_navigator#resize('right', 5)
+call s:assert(winwidth(0) > s:rw_before, 'resize right from left split should widen it')
+
+enew
+let s:buf_a = bufnr('%')
+call setline(1, ['vim-A-1', 'vim-A-2', 'vim-A-3'])
+call cursor(3, 1)
+wincmd l
+let s:rw_right = win_getid()
+enew
+let s:buf_b = bufnr('%')
+call setline(1, ['vim-B-1', 'vim-B-2'])
+call cursor(2, 1)
+call win_gotoid(s:rw_left)
+call herdr_navigator#swap('right')
+call s:assert(winbufnr(win_id2win(s:rw_left)) == s:buf_b, 'swap right must put right buffer in left split')
+call s:assert(winbufnr(win_id2win(s:rw_right)) == s:buf_a, 'swap right must put left buffer in right split')
+call s:assert(win_getid() == s:rw_right, 'focus must follow swapped buffer to target split')
+call s:assert(line('.') == 3, 'cursor view must follow swapped orig buffer')
+call win_gotoid(s:rw_left)
+call s:assert(line('.') == 2, 'cursor view must follow swapped target buffer')
+
+" Regression: bufhidden=wipe & nofile+delete survive swap with bufhidden restored
+only!
+vsplit
+wincmd h
+let s:sw_l = win_getid()
+enew!
+let s:nofile_b = bufnr('%')
+setlocal buftype=nofile bufhidden=delete
+call setline(1, 'vim-keep-me')
+wincmd l
+let s:sw_r = win_getid()
+enew!
+let s:wipe_b = bufnr('%')
+setlocal bufhidden=wipe nomodified
+call win_gotoid(s:sw_l)
+call s:assert(herdr_navigator#swap('right') == 1, 'swap with bufhidden=wipe and nofile+delete must succeed')
+call s:assert(bufexists(s:wipe_b) == 1, 'bufhidden=wipe buffer must not be wiped during swap')
+call s:assert(getbufvar(s:wipe_b, '&bufhidden') ==# 'wipe', 'bufhidden=wipe must be restored after swap')
+call s:assert(getbufvar(s:nofile_b, '&bufhidden') ==# 'delete', 'bufhidden=delete must be restored after swap')
+call s:assert(getbufline(s:nofile_b, 1)[0] ==# 'vim-keep-me', 'nofile buffer contents must survive swap')
+
+" Regression: nohidden + modified buffer succeeds across swap
+let s:orig_hidden = &hidden
+set nohidden
+only!
+vsplit
+wincmd h
+let s:nh_l = win_getid()
+enew!
+let s:mod_b = bufnr('%')
+call setline(1, 'vim-unsaved')
+wincmd l
+let s:nh_r = win_getid()
+enew!
+let s:plain_b = bufnr('%')
+call win_gotoid(s:nh_l)
+call s:assert(herdr_navigator#swap('right') == 1, 'swap must succeed under nohidden with modified buffer')
+call s:assert(winbufnr(win_id2win(s:nh_r)) == s:mod_b, 'modified buffer must move to right split under nohidden')
+call s:assert(winbufnr(win_id2win(s:nh_l)) == s:plain_b, 'plain buffer must move to left split under nohidden')
+let &hidden = s:orig_hidden
+
+" Regression: winfixbuf blocks swap cleanly without corrupting either split
+if exists('+winfixbuf')
+  call win_gotoid(s:nh_r)
+  setlocal winfixbuf
+  call win_gotoid(s:nh_l)
+  let s:before_l = winbufnr(win_id2win(s:nh_l))
+  let s:before_r = winbufnr(win_id2win(s:nh_r))
+  call s:assert(herdr_navigator#swap('right') == 0, 'swap must return 0 when target split has winfixbuf')
+  call s:assert(winbufnr(win_id2win(s:nh_l)) == s:before_l, 'left split must stay unchanged on winfixbuf')
+  call s:assert(winbufnr(win_id2win(s:nh_r)) == s:before_r, 'right split must stay unchanged on winfixbuf')
+  call win_gotoid(s:nh_r)
+  setlocal nowinfixbuf
+endif
+
+" Regression: NaN/Inf/out-of-range herdr_resize_amount omitted safely from snippet
+for s:bad_amt in [str2float('nan'), str2float('inf'), 0.0, 100.5]
+  let g:herdr_navigator_herdr_resize_amount = s:bad_amt
+  let s:bad_snip = herdr_navigator#config_snippet()
+  call s:assert(stridx(s:bad_snip, '--amount') < 0, 'invalid herdr_resize_amount must be omitted from snippet')
+endfor
+
+" Regression: BufWinLeave closing orig_win during swap must return 0 and restore bufhidden
+only!
+vsplit
+wincmd h
+let s:cl_l = win_getid()
+enew!
+let s:cl_orig_b = bufnr('%')
+setlocal bufhidden=unload
+wincmd l
+let s:cl_r = win_getid()
+enew!
+let s:cl_tgt_b = bufnr('%')
+setlocal bufhidden=wipe nomodified
+augroup TestVimSwapClose
+  autocmd!
+  execute 'autocmd BufWinLeave <buffer=' . s:cl_tgt_b . '> ++once if win_id2win(' . s:cl_l . ') > 0 | silent! call win_execute(' . s:cl_l . ', "close!") | endif'
+augroup END
+call win_gotoid(s:cl_l)
+call s:assert(herdr_navigator#swap('right') == 0, 'swap must return 0 if orig_win closes mid-swap')
+augroup TestVimSwapClose | autocmd! | augroup END
+call s:assert(getbufvar(s:cl_orig_b, '&bufhidden') ==# 'unload', 'orig bufhidden must be restored after aborted swap')
+if bufexists(s:cl_tgt_b)
+  call s:assert(getbufvar(s:cl_tgt_b, '&bufhidden') ==# 'wipe', 'target bufhidden must be restored after aborted swap')
+endif
+unlet g:herdr_navigator_resize_keymaps g:herdr_navigator_swap_keymaps g:herdr_navigator_herdr_resize_amount
+only!
+
 if !empty(s:errors)
   call writefile(s:errors, '/dev/stderr')
   cquit 1

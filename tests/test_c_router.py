@@ -615,6 +615,79 @@ def test_18_at_edge_wrap_focuses_opposite_pane() -> None:
     print("[PASS] C99: --at-edge wrap focuses opposite overlapping pane via pane.focus")
 
 
+def test_19_action_resize_and_swap() -> None:
+    def h(req):
+        if req["method"] == "pane.process_info":
+            return resp_process_info("w1:p1", [{"pid": 1, "name": "nvim", "argv0": "nvim"}])
+        if req["method"] == "pane.send_keys":
+            return {"id": req["id"], "result": {"type": "ok"}}
+        if req["method"] == "pane.resize":
+            return {
+                "id": req["id"],
+                "result": {"type": "pane_resize", "resize": {"changed": True, "pane_id": "w1:p1"}},
+            }
+        if req["method"] == "pane.swap":
+            return {
+                "id": req["id"],
+                "result": {"type": "pane_swap", "swap": {"changed": True, "source_pane_id": "w1:p1", "target_pane_id": "w1:p2"}},
+            }
+        raise AssertionError(f"Unexpected method: {req}")
+
+    # 1. --focus-only --action resize --amount 0.05 right
+    proc, reqs = run_with_server(
+        h,
+        ["--focus-only", "--action", "resize", "--amount", "0.05", "right"],
+        {"HERDR_PANE_ID": "w1:p1"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert [r["method"] for r in reqs] == ["pane.resize"], reqs
+    assert reqs[0]["params"] == {"direction": "right", "pane_id": "w1:p1", "amount": 0.05}, reqs[0]
+    assert json.loads(proc.stdout.strip())["result"]["resize"]["changed"] is True
+
+    # 2. --action resize --key alt+l right forwards key to active nvim
+    proc_fwd, reqs_fwd = run_with_server(
+        h,
+        ["--action", "resize", "--key", "alt+l", "right"],
+        {"HERDR_PANE_ID": "w1:p1"},
+    )
+    assert proc_fwd.returncode == 0, proc_fwd.stderr
+    assert [r["method"] for r in reqs_fwd] == ["pane.process_info", "pane.send_keys"], reqs_fwd
+    assert reqs_fwd[1]["params"]["keys"] == ["alt+l"], reqs_fwd[1]
+
+    # 3. --action swap without --key executes pane.swap directly without sending default ctrl+h
+    proc_sw, reqs_sw = run_with_server(
+        h,
+        ["--focus-only", "--action", "swap", "left"],
+        {"HERDR_PANE_ID": "w1:p1"},
+    )
+    assert proc_sw.returncode == 0, proc_sw.stderr
+    assert [r["method"] for r in reqs_sw] == ["pane.swap"], reqs_sw
+    assert reqs_sw[0]["params"] == {"direction": "left", "pane_id": "w1:p1"}, reqs_sw[0]
+    assert json.loads(proc_sw.stdout.strip())["result"]["swap"]["changed"] is True
+
+    proc_sw_direct, reqs_sw_direct = run_with_server(
+        h,
+        ["--action", "swap", "left"],
+        {"HERDR_PANE_ID": "w1:p1"},
+    )
+    assert proc_sw_direct.returncode == 0, proc_sw_direct.stderr
+    assert [r["method"] for r in reqs_sw_direct] == ["pane.swap"], reqs_sw_direct
+
+    # 4. Exact ASCII decimal range & locale-immunity checks for --amount
+    for bad_amt in ("100.000000000000001", "100.000001", "0.000", "01", "101", "-0.5"):
+        proc_bad = run_router(["--action", "resize", "--amount", bad_amt, "left"], {})
+        assert proc_bad.returncode == 2, f"expected exit 2 for amount={bad_amt}, got {proc_bad.returncode}"
+
+    proc_loc, reqs_loc = run_with_server(
+        h,
+        ["--focus-only", "--action", "resize", "--amount", "100.0", "right"],
+        {"HERDR_PANE_ID": "w1:p1", "LC_ALL": "de_DE.UTF-8"},
+    )
+    assert proc_loc.returncode == 0, proc_loc.stderr
+    assert reqs_loc[0]["params"]["amount"] == 100.0, reqs_loc[0]
+    print("[PASS] C99: --action resize/swap, --key forwarding, and exact --amount grammar")
+
+
 def main() -> None:
     ver = subprocess.run([str(BIN), "--version"], capture_output=True, text=True, check=True).stdout
     if "(c99)" not in ver:
@@ -640,9 +713,10 @@ def main() -> None:
         test_16_legacy_layout_error_falls_back_to_preserve,
         test_17_null_error_field_treated_as_success,
         test_18_at_edge_wrap_focuses_opposite_pane,
+        test_19_action_resize_and_swap,
     ):
         fn()
-    print("[OK] All 18 C99 router Mock Socket tests passed.")
+    print("[OK] All 19 C99 router Mock Socket tests passed.")
 
 
 if __name__ == "__main__":

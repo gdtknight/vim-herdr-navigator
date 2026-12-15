@@ -300,6 +300,39 @@ vim.api.nvim_create_autocmd("VimEnter", {{
             assert get_focused_pane(sock_path, pane1) == pane2
             print("[PASS] e2e: real Herdr --at-edge wrap wraps pane1 left -> pane2")
 
+            # 6. Real Herdr pane.resize and pane.swap via C99 router --focus-only
+            lay_pre = sock_rpc(sock_path, "pane.layout", {"pane_id": pane1}, "lpre")["result"]["layout"]
+            p1_pre = next(p for p in lay_pre["panes"] if p["pane_id"] == pane1)
+            r_res = subprocess.run(
+                [str(ROUTER_BIN), "--focus-only", "--action", "resize", "--amount", "0.1", "right"],
+                env={**env, "HERDR_PANE_ID": pane1},
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            assert r_res.returncode == 0, r_res.stderr
+            res_json = json.loads(r_res.stdout.strip())
+            assert res_json["result"]["resize"]["changed"] is True, res_json
+            lay_post = sock_rpc(sock_path, "pane.layout", {"pane_id": pane1}, "lpost")["result"]["layout"]
+            p1_post = next(p for p in lay_post["panes"] if p["pane_id"] == pane1)
+            assert p1_post["rect"]["width"] != p1_pre["rect"]["width"], (p1_pre, p1_post)
+            print("[PASS] e2e: real Herdr --action resize adjusts pane rect width")
+
+            r_sw = subprocess.run(
+                [str(ROUTER_BIN), "--focus-only", "--action", "swap", "right"],
+                env={**env, "HERDR_PANE_ID": pane1},
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            assert r_sw.returncode == 0, r_sw.stderr
+            sw_json = json.loads(r_sw.stdout.strip())
+            assert sw_json["result"]["swap"]["changed"] is True, sw_json
+            lay_sw = sock_rpc(sock_path, "pane.layout", {"pane_id": pane1}, "lsw")["result"]["layout"]
+            p1_sw = next(p for p in lay_sw["panes"] if p["pane_id"] == pane1)
+            assert p1_sw["rect"]["x"] > 0, f"pane1 should have swapped to right side: {p1_sw}"
+            print("[PASS] e2e: real Herdr --action swap exchanges pane1 and pane2 positions")
+
             print("[OK] All real Herdr E2E tests passed.")
         finally:
             try:

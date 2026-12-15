@@ -53,6 +53,56 @@ static bool is_valid_at_edge(const char *mode) {
            strcmp(mode, "wrap") == 0;
 }
 
+static bool is_valid_action(const char *action) {
+    return strcmp(action, "focus") == 0 ||
+           strcmp(action, "resize") == 0 ||
+           strcmp(action, "swap") == 0;
+}
+
+static bool check_frac_digits(const char *p, bool require_nonzero, bool zero_only) {
+    if (*p < '0' || *p > '9') {
+        return false;
+    }
+    bool saw_nonzero = false;
+    for (; *p != '\0'; p++) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        if (*p != '0') {
+            if (zero_only) {
+                return false;
+            }
+            saw_nonzero = true;
+        }
+    }
+    return !require_nonzero || saw_nonzero;
+}
+
+/* Exact RFC 8259 ASCII decimal grammar for 0 < v <= 100 (locale & binary64-rounding immune). */
+static bool is_valid_amount_str(const char *s) {
+    if (s == NULL || s[0] == '\0' || strlen(s) > 32) {
+        return false;
+    }
+    const char *p = s;
+    if (p[0] == '0') {
+        return p[1] == '.' && check_frac_digits(p + 2, true, false);
+    }
+    if (strncmp(p, "100", 3) == 0 && (p[3] == '\0' || p[3] == '.')) {
+        return p[3] == '\0' || check_frac_digits(p + 4, false, true);
+    }
+    if (*p < '1' || *p > '9') {
+        return false;
+    }
+    p++;
+    if (*p >= '0' && *p <= '9') {
+        p++;
+    }
+    if (*p == '\0') {
+        return true;
+    }
+    return *p == '.' && check_frac_digits(p + 1, false, false);
+}
+
 static const char *default_key_for_dir(const char *dir) {
     if (strcmp(dir, "left") == 0) return "ctrl+h";
     if (strcmp(dir, "down") == 0) return "ctrl+j";
@@ -62,7 +112,8 @@ static const char *default_key_for_dir(const char *dir) {
 
 static void print_usage(FILE *out) {
     fprintf(out,
-            "Usage: herdr-nav [--focus-only] [--key <key>] "
+            "Usage: herdr-nav [--focus-only] [--action <focus|resize|swap>] "
+            "[--amount <float>] [--key <key>] "
             "[--zoom <preserve|disable|unzoom>] [--at-edge <stop|wrap>] "
             "<left|down|up|right>\n");
 }
@@ -744,6 +795,8 @@ static void exec_sh_fallback(char **argv, const char *reason) {
 
 typedef struct {
     bool focus_only;
+    const char *action;
+    const char *amount;
     const char *key;
     const char *zoom_mode;
     const char *at_edge;
@@ -754,6 +807,7 @@ typedef struct {
 static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
     memset(opts, 0, sizeof(*opts));
     const char *key_override = NULL;
+    opts->action = "focus";
     opts->zoom_mode = getenv("HERDR_NAV_ZOOM_BEHAVIOR");
     if (opts->zoom_mode == NULL || opts->zoom_mode[0] == '\0') {
         opts->zoom_mode = "preserve";
@@ -774,6 +828,22 @@ static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
         }
         if (strcmp(argv[i], "--focus-only") == 0) {
             opts->focus_only = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--action") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "herdr-nav: --action requires a value\n");
+                return 2;
+            }
+            opts->action = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--amount") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "herdr-nav: --amount requires a value\n");
+                return 2;
+            }
+            opts->amount = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--key") == 0) {
@@ -816,6 +886,14 @@ static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
         print_usage(stderr);
         return 2;
     }
+    if (!is_valid_action(opts->action)) {
+        fprintf(stderr, "herdr-nav: invalid action: %s\n", opts->action);
+        return 2;
+    }
+    if (opts->amount != NULL && !is_valid_amount_str(opts->amount)) {
+        fprintf(stderr, "herdr-nav: invalid amount: %s\n", opts->amount);
+        return 2;
+    }
     if (!is_valid_zoom(opts->zoom_mode)) {
         fprintf(stderr, "herdr-nav: invalid zoom mode: %s\n", opts->zoom_mode);
         return 2;
@@ -825,7 +903,11 @@ static int parse_cli_args(int argc, char **argv, CliOptions *opts) {
         return 2;
     }
 
-    opts->key = (key_override != NULL) ? key_override : default_key_for_dir(opts->direction);
+    if (strcmp(opts->action, "focus") == 0) {
+        opts->key = (key_override != NULL) ? key_override : default_key_for_dir(opts->direction);
+    } else {
+        opts->key = key_override;
+    }
     return -1;
 }
 
@@ -1082,6 +1164,53 @@ static int focus_neighbor(const char *sock_path, const char *pane_id,
     return 0;
 }
 
+static int run_pane_action(const char *sock_path, const char *pane_id,
+                           const CliOptions *opts, char **argv,
+                           char *req, size_t req_cap,
+                           char *resp, size_t resp_cap) {
+    bool is_resize = strcmp(opts->action, "resize") == 0;
+    const char *method = is_resize ? "pane.resize" : "pane.swap";
+    const char *req_id = is_resize ? "7" : "8";
+    size_t pos = 0;
+
+    if (!append_raw(req, req_cap, &pos, "{\"id\":\"") ||
+        !append_raw(req, req_cap, &pos, req_id) ||
+        !append_raw(req, req_cap, &pos, "\",\"method\":\"") ||
+        !append_raw(req, req_cap, &pos, method) ||
+        !append_raw(req, req_cap, &pos, "\",\"params\":{\"direction\":") ||
+        !append_json_string(req, req_cap, &pos, opts->direction) ||
+        !append_raw(req, req_cap, &pos, ",") ||
+        !append_pane_id_field(req, req_cap, &pos, pane_id)) {
+        fprintf(stderr, "herdr-nav: failed to encode %s request\n", method);
+        return 1;
+    }
+    if (is_resize && opts->amount != NULL) {
+        if (!append_raw(req, req_cap, &pos, ",\"amount\":") ||
+            !append_raw(req, req_cap, &pos, opts->amount)) {
+            fprintf(stderr, "herdr-nav: failed to encode %s amount\n", method);
+            return 1;
+        }
+    }
+    if (!append_raw(req, req_cap, &pos, "}}\n")) {
+        fprintf(stderr, "herdr-nav: failed to finalize %s request\n", method);
+        return 1;
+    }
+
+    if (!sock_rpc(sock_path, req, resp, resp_cap)) {
+        exec_sh_fallback(argv, is_resize ? "socket RPC failed for pane.resize" : "socket RPC failed for pane.swap");
+    }
+
+    static ParseResult action_pr;
+    if (!parse_herdr_json(resp, NULL, &action_pr) || action_pr.has_error) {
+        fprintf(stderr, "herdr-nav: %s error: %s\n", method, resp);
+        return 1;
+    }
+    if (opts->focus_only) {
+        printf("%s\n", resp);
+    }
+    return 0;
+}
+
 /* ---------- Main ---------- */
 
 int main(int argc, char **argv) {
@@ -1113,12 +1242,17 @@ int main(int argc, char **argv) {
     static char req[MAX_REQ_BYTES];
     static char resp[MAX_RESP_BYTES];
 
-    if (!opts.focus_only) {
+    if (!opts.focus_only && opts.key != NULL) {
         int rc = detect_and_forward_key(sock_path, pane_id, opts.key, argv,
                                         req, sizeof(req), resp, sizeof(resp));
         if (rc >= 0) {
             return rc;
         }
+    }
+
+    if (strcmp(opts.action, "resize") == 0 || strcmp(opts.action, "swap") == 0) {
+        return run_pane_action(sock_path, pane_id, &opts, argv,
+                               req, sizeof(req), resp, sizeof(resp));
     }
 
     int zoom_rc = handle_zoom_before_focus(sock_path, pane_id, &opts, argv,

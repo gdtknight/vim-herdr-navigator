@@ -38,4 +38,28 @@ function M.navigate(dir, cfg, on_done)
   return name
 end
 
+function M.resize(dir, cfg, opts, on_done)
+  local name, backend = M.resolve_backend(cfg)
+  if not backend or type(backend.resize) ~= "function" then
+    if on_done then
+      on_done({ ok = true, changed = false, reason = "no_mux" })
+    end
+    return nil
+  end
+  backend.resize(dir, cfg, opts, on_done)
+  return name
+end
+
+function M.swap(dir, cfg, on_done)
+  local name, backend = M.resolve_backend(cfg)
+  if not backend or type(backend.swap) ~= "function" then
+    if on_done then
+      on_done({ ok = true, changed = false, reason = "no_mux" })
+    end
+    return nil
+  end
+  backend.swap(dir, cfg, on_done)
+  return name
+end
+
 return M
