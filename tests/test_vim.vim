@@ -232,6 +232,31 @@ for s:bad_amt in [str2float('nan'), str2float('inf'), 0.0, 100.5]
   let s:bad_snip = herdr_navigator#config_snippet()
   call s:assert(stridx(s:bad_snip, '--amount') < 0, 'invalid herdr_resize_amount must be omitted from snippet')
 endfor
+
+" Regression: BufWinLeave closing orig_win during swap must return 0 and restore bufhidden
+only!
+vsplit
+wincmd h
+let s:cl_l = win_getid()
+enew!
+let s:cl_orig_b = bufnr('%')
+setlocal bufhidden=unload
+wincmd l
+let s:cl_r = win_getid()
+enew!
+let s:cl_tgt_b = bufnr('%')
+setlocal bufhidden=wipe nomodified
+augroup TestVimSwapClose
+  autocmd!
+  execute 'autocmd BufWinLeave <buffer=' . s:cl_tgt_b . '> ++once if win_id2win(' . s:cl_l . ') > 0 | silent! call win_execute(' . s:cl_l . ', "close!") | endif'
+augroup END
+call win_gotoid(s:cl_l)
+call s:assert(herdr_navigator#swap('right') == 0, 'swap must return 0 if orig_win closes mid-swap')
+augroup TestVimSwapClose | autocmd! | augroup END
+call s:assert(getbufvar(s:cl_orig_b, '&bufhidden') ==# 'unload', 'orig bufhidden must be restored after aborted swap')
+if bufexists(s:cl_tgt_b)
+  call s:assert(getbufvar(s:cl_tgt_b, '&bufhidden') ==# 'wipe', 'target bufhidden must be restored after aborted swap')
+endif
 unlet g:herdr_navigator_resize_keymaps g:herdr_navigator_swap_keymaps g:herdr_navigator_herdr_resize_amount
 only!
 

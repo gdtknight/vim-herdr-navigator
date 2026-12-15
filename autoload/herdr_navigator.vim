@@ -1134,29 +1134,29 @@ function! s:swap_internal_split(dir, orig_win) abort
     call setbufvar(l:target_buf, '&bufhidden', 'hide')
 
     silent! execute 'hide keepalt keepjumps buffer ' . l:orig_buf
-    let l:ok1 = (bufnr('%') == l:orig_buf)
+    let l:ok1 = (win_getid() == l:target_win && bufnr('%') == l:orig_buf)
     let l:ok2 = 0
-    if l:ok1
-      call win_gotoid(a:orig_win)
+    if l:ok1 && win_gotoid(a:orig_win) && win_getid() == a:orig_win
       silent! execute 'hide keepalt keepjumps buffer ' . l:target_buf
-      let l:ok2 = (bufnr('%') == l:target_buf)
+      let l:ok2 = (win_getid() == a:orig_win && bufnr('%') == l:target_buf)
     endif
 
-    if l:ok1 && l:ok2
+    let l:orig_nr = win_id2win(a:orig_win)
+    let l:target_nr_after = win_id2win(l:target_win)
+    if l:ok1 && l:ok2 && l:orig_nr > 0 && l:target_nr_after > 0
+          \ && winbufnr(l:orig_nr) == l:target_buf && winbufnr(l:target_nr_after) == l:orig_buf
       let l:swapped_ok = 1
       call winrestview(l:target_view)
       call win_gotoid(l:target_win)
       call winrestview(l:orig_view)
     else
-      call win_gotoid(l:target_win)
-      if bufexists(l:target_buf)
+      if win_id2win(l:target_win) > 0 && win_gotoid(l:target_win) && win_getid() == l:target_win && bufexists(l:target_buf)
         silent! execute 'hide keepalt keepjumps buffer ' . l:target_buf
       endif
-      call win_gotoid(a:orig_win)
-      if bufexists(l:orig_buf)
+      if win_id2win(a:orig_win) > 0 && win_gotoid(a:orig_win) && win_getid() == a:orig_win && bufexists(l:orig_buf)
         silent! execute 'hide keepalt keepjumps buffer ' . l:orig_buf
+        call winrestview(l:orig_view)
       endif
-      call winrestview(l:orig_view)
     endif
   finally
     if bufexists(l:orig_buf)

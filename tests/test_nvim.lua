@@ -498,6 +498,40 @@ init.setup({ no_mappings = true, disable_in_floating_window = false })
 assert_eq(init.swap_left(), false, "floating window must refuse internal split swap even when disable_in_floating_window=false")
 vim.api.nvim_win_close(fl_win, true)
 
+-- Regression: BufWinLeave closing target_win during swap must not throw or leak bufhidden
+vim.cmd("silent! only!")
+vim.cmd("vsplit")
+vim.cmd("wincmd h")
+local cl_l = vim.api.nvim_get_current_win()
+vim.cmd("enew")
+local cl_orig_buf = vim.api.nvim_get_current_buf()
+vim.bo[cl_orig_buf].bufhidden = "unload"
+vim.cmd("wincmd l")
+local cl_r = vim.api.nvim_get_current_win()
+vim.cmd("enew")
+local cl_target_buf = vim.api.nvim_get_current_buf()
+vim.bo[cl_target_buf].bufhidden = "wipe"
+local cl_grp = vim.api.nvim_create_augroup("TestSwapWinClose", { clear = true })
+vim.api.nvim_create_autocmd("BufWinLeave", {
+  group = cl_grp,
+  buffer = cl_orig_buf,
+  once = true,
+  callback = function()
+    if vim.api.nvim_win_is_valid(cl_r) then
+      pcall(vim.api.nvim_win_close, cl_r, true)
+    end
+  end,
+})
+vim.api.nvim_set_current_win(cl_l)
+local ok_cl, res_cl = pcall(init.swap_right)
+pcall(vim.api.nvim_del_augroup_by_id, cl_grp)
+assert_true(ok_cl, "swap must not throw if BufWinLeave closes a window")
+assert_eq(res_cl, false, "swap must return false when a window closes mid-swap")
+assert_eq(vim.bo[cl_orig_buf].bufhidden, "unload", "orig bufhidden must be restored after aborted swap")
+if vim.api.nvim_buf_is_valid(cl_target_buf) then
+  assert_eq(vim.bo[cl_target_buf].bufhidden, "wipe", "target bufhidden must be restored after aborted swap")
+end
+
 -- Config validation & global bridge for resize/swap options
 reset_state()
 local rs_notify_orig = vim.notify

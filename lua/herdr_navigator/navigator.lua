@@ -217,7 +217,7 @@ local function resize_internal_split(dir, amount, orig_win)
 end
 
 function M.resize(dir, ctx)
-  if not WINCMD_MAP[dir] then
+  if not WINCMD_MAP[dir] or vim.fn.getcmdwintype() ~= "" then
     return false
   end
 
@@ -287,17 +287,21 @@ local function swap_internal_split(dir, orig_win)
     end)
 
     local ok1 = pcall(vim.api.nvim_win_set_buf, orig_win, target_buf)
-    local ok2 = ok1 and pcall(vim.api.nvim_win_set_buf, target_win, orig_buf)
+    local ok2 = ok1
+      and vim.api.nvim_win_is_valid(target_win)
+      and pcall(vim.api.nvim_win_set_buf, target_win, orig_buf)
     local swapped_ok = ok1
       and ok2
+      and vim.api.nvim_win_is_valid(orig_win)
+      and vim.api.nvim_win_is_valid(target_win)
       and vim.api.nvim_win_get_buf(orig_win) == target_buf
       and vim.api.nvim_win_get_buf(target_win) == orig_buf
 
     if not swapped_ok then
-      if vim.api.nvim_buf_is_valid(orig_buf) then
+      if vim.api.nvim_win_is_valid(orig_win) and vim.api.nvim_buf_is_valid(orig_buf) then
         pcall(vim.api.nvim_win_set_buf, orig_win, orig_buf)
       end
-      if vim.api.nvim_buf_is_valid(target_buf) then
+      if vim.api.nvim_win_is_valid(target_win) and vim.api.nvim_buf_is_valid(target_buf) then
         pcall(vim.api.nvim_win_set_buf, target_win, target_buf)
       end
     end
