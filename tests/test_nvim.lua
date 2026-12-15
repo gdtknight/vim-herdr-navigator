@@ -440,7 +440,6 @@ local wipe_buf = vim.api.nvim_get_current_buf()
 vim.bo[wipe_buf].bufhidden = "wipe"
 vim.bo[wipe_buf].modified = false
 vim.cmd("wincmd l")
-local sw_r = vim.api.nvim_get_current_win()
 vim.cmd("enew")
 local nofile_buf = vim.api.nvim_get_current_buf()
 vim.bo[nofile_buf].buftype = "nofile"
@@ -494,6 +493,9 @@ local fl_win = vim.api.nvim_open_win(fl_buf, true, {
 })
 assert_eq(init.resize_right(), false, "resize must be blocked in floating window")
 assert_eq(init.swap_left(), false, "swap must be blocked in floating window")
+-- Even with disable_in_floating_window=false, floating window must never swap with tiled split
+init.setup({ no_mappings = true, disable_in_floating_window = false })
+assert_eq(init.swap_left(), false, "floating window must refuse internal split swap even when disable_in_floating_window=false")
 vim.api.nvim_win_close(fl_win, true)
 
 -- Config validation & global bridge for resize/swap options
@@ -952,8 +954,8 @@ else
   assert_true(log_lines[2]:find("pane swap --direction left --pane w1:p1", 1, true) ~= nil, "Tier 2 swap args")
 
   -- tmux.resize & tmux.swap fallback
-  local orig_path = vim.env.PATH
-  vim.env.PATH = mock_dir .. ":" .. (orig_path or "")
+  local orig_path_rs = vim.env.PATH
+  vim.env.PATH = mock_dir .. ":" .. (orig_path_rs or "")
   vim.env.HERDR_PANE_ID = nil
   vim.env.TMUX = "/tmp/tmux-1000/default,123,0"
   init.setup({ no_mappings = true, resize_amount = 6 })
@@ -966,7 +968,7 @@ else
   local all_lines = table.concat(vim.fn.readfile(mock_log), "\n")
   assert_true(all_lines:find("tmux resize-pane -D 6", 1, true) ~= nil, "tmux resize-pane -D 6 expected")
   assert_true(all_lines:find("tmux swap-pane -s . -t {up-of}", 1, true) ~= nil, "tmux swap-pane -t {up-of} expected")
-  vim.env.PATH = orig_path
+  vim.env.PATH = orig_path_rs
   vim.fn.delete(mock_dir, "rf")
   pass("Tier 2 resize/swap fallback and tmux resize/swap")
 end

@@ -106,6 +106,14 @@ local function maybe_restore_terminal(ctx, orig_win)
   end
 end
 
+local function schedule_restore_terminal(ctx, target_win)
+  if ctx.from_terminal then
+    vim.schedule(function()
+      maybe_restore_terminal(ctx, target_win)
+    end)
+  end
+end
+
 local function wrap_internal_split(dir, orig_win)
   local opp = OPPOSITE_WINCMD[dir]
   if not opp then
@@ -179,6 +187,9 @@ local function has_winfixbuf(winid)
 end
 
 local function resize_internal_split(dir, amount, orig_win)
+  if vim.fn.getcmdwintype() ~= "" or M.is_floating(orig_win) then
+    return false
+  end
   local cur_nr = vim.fn.winnr()
   if dir == "left" or dir == "right" then
     local has_left = vim.fn.winnr("h") ~= cur_nr
@@ -231,21 +242,19 @@ function M.resize(dir, ctx)
   end
 
   if resize_internal_split(dir, amount, orig_win) then
-    maybe_restore_terminal(ctx, orig_win)
+    schedule_restore_terminal(ctx, orig_win)
     return true
   end
 
   mux.resize(dir, cfg, { amount = amount, herdr_amount = ctx.herdr_amount }, function()
-    vim.schedule(function()
-      maybe_restore_terminal(ctx, orig_win)
-    end)
+    schedule_restore_terminal(ctx, orig_win)
   end)
 
   return true
 end
 
 local function swap_internal_split(dir, orig_win)
-  if vim.fn.getcmdwintype() ~= "" then
+  if vim.fn.getcmdwintype() ~= "" or M.is_floating(orig_win) then
     return false
   end
   local wincmd_char = WINCMD_MAP[dir]
@@ -343,18 +352,16 @@ function M.swap(dir, ctx)
 
   local swapped = swap_internal_split(dir, orig_win)
   if swapped == false then
-    maybe_restore_terminal(ctx, orig_win)
+    schedule_restore_terminal(ctx, orig_win)
     return false
   end
   if type(swapped) == "number" then
-    maybe_restore_terminal(ctx, swapped)
+    schedule_restore_terminal(ctx, swapped)
     return true
   end
 
   mux.swap(dir, cfg, function()
-    vim.schedule(function()
-      maybe_restore_terminal(ctx, orig_win)
-    end)
+    schedule_restore_terminal(ctx, orig_win)
   end)
 
   return true

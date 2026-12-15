@@ -1055,6 +1055,9 @@ function! herdr_navigator#resize(dir, ...) abort
   if !has_key(s:wincmd_map, a:dir)
     return 0
   endif
+  if !empty(getcmdwintype()) || (exists('*win_gettype') && win_gettype() ==# 'popup')
+    return 0
+  endif
   let l:amount = (a:0 >= 1 && type(a:1) == v:t_number && a:1 >= 1 && a:1 <= 500) ? a:1 : s:opt_resize_amount()
   let l:from_term = a:0 >= 2 ? a:2 : 0
   let l:orig_win = win_getid()
