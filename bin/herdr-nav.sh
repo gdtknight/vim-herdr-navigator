@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-HERDR_NAV_VERSION="0.1.0"
+HERDR_NAV_VERSION="0.2.0"
 FOCUS_ONLY=0
 ACTION="focus"
 AMOUNT=""
