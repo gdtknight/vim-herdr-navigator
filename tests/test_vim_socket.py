@@ -739,14 +739,21 @@ def test_12_vim_herdr_desktop_adapter() -> None:
 
         mock_app = mock_dir / "herdr-app"
         mock_app.write_text(
-            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log_file}'\n",
+            f"#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> '{log_file}'\n"
+            f"if [ \"${{MOCK_DESKTOP_FAIL:-0}}\" = \"1\" ]; then\n"
+            f"  exit 1\n"
+            f"fi\n"
+            f"if [ \"${{MOCK_DESKTOP_NOCHANGE:-0}}\" = \"1\" ]; then\n"
+            f"  printf '\\n{{\"changed\":false}}\\n'\n"
+            f"fi\n",
             encoding="utf-8",
         )
         mock_app.chmod(0o755)
 
         script = f"""
 let g:herdr_navigator_save_on_switch = 'update'
-let g:herdr_navigator_herdr_desktop_resize_px = 64
+let g:herdr_navigator_herdr_desktop_resize_px = 64.9
 edit {target_file}
 call setline(1, 'vim-desktop-saved')
 call herdr_navigator#navigate('right', 1)
@@ -767,6 +774,33 @@ while herdr_navigator#is_in_flight() && i < 150
   sleep 10m
   let i += 1
 endwhile
+" Boundary/invalid desktop px (0.9999999, 2000.00001, NaN) must omit --px
+let g:herdr_navigator_herdr_desktop_resize_px = 0.9999999
+call herdr_navigator#resize('up', 3)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+" changed=false must not save buffer
+let $MOCK_DESKTOP_NOCHANGE = '1'
+call setline(1, 'unsaved-nochange')
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+let $MOCK_DESKTOP_NOCHANGE = ''
+" Non-zero exit must record error and clear in_flight
+let $MOCK_DESKTOP_FAIL = '1'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight()), herdr_navigator#get_last_error()], '{td}/err.txt')
 """
         proc = run_vim_script(
             script,
@@ -783,8 +817,14 @@ endwhile
             "do pane.go --direction right",
             "do pane.resize --direction down --px 64",
             "do pane.swap --direction left",
+            "do pane.resize --direction up",
+            "do pane.go --direction left",
+            "do pane.go --direction left",
         ], calls
-        print("[PASS] vim-socket: Herdr Desktop (HC_TERMINAL_ID / herdr-app) navigate, resize, swap")
+        err_lines = (Path(td) / "err.txt").read_text(encoding="utf-8").strip().splitlines()
+        assert err_lines[0] == "0", f"in_flight leaked: {err_lines}"
+        assert "pane.go" in err_lines[1], f"expected error recorded: {err_lines}"
+        print("[PASS] vim-socket: Herdr Desktop (HC_TERMINAL_ID / herdr-app) navigate, resize, swap, errors")
 
 
 def main() -> None:

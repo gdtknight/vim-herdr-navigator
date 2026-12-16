@@ -132,10 +132,10 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 | `resize_amount` | `3` | 에디터 split 및 tmux 리사이즈 단위 셀 수 (`1..500`, `[count]`로 호출별 재정의 가능) |
 | `herdr_resize_amount` | `nil` | Herdr TUI `pane.resize` 비율 override (`0.0001..100`, 미지정 시 Herdr 기본 스텝 사용) |
 | `herdr_desktop_resize_px` | `nil` | Herdr Desktop `herdr-app do pane.resize --px` 픽셀 override (`1..2000`, 미지정 시 기본 40px) |
-| `at_edge` | `"stop"` | 최외곽 경계 동작: `"stop"` \| `"wrap"` (반대편 끝 pane/split으로 순환 이동) |
+| `at_edge` | `"stop"` | 최외곽 경계 동작: `"stop"` \| `"wrap"` (Herdr TUI 반대편 끝 pane 및 에디터 내부 split 순환 이동; Herdr Desktop은 내부 split wrap만 적용) |
 | `terminal_mode` | `false` | `true` 시 `:terminal` 모드에서도 이동·리사이즈·스왑 (외곽 경계 시 `startinsert` 자동 복귀) |
 | `save_on_switch` | `"none"` | 외부 pane 전환 성공(`changed == true`) 시 저장: `"none"` \| `"update"` \| `"wall"` |
-| `zoom_behavior` | `"preserve"` | Herdr pane zoom 상태 정책: `"preserve"` \| `"disable"` \| `"unzoom"` |
+| `zoom_behavior` | `"preserve"` | Herdr TUI pane zoom 상태 정책: `"preserve"` \| `"disable"` \| `"unzoom"` *(Herdr TUI 전용)* |
 | `disable_in_floating_window` | `true` | Floating Window(LSP hover, Lazy 등)에서 외부 위임 차단 |
 | `ignore_filetypes` | `{}` | 개입 없이 원키 패스스루할 `filetype` 목록 (예: `{ "TelescopePrompt" }`) |
 | `ignore_buftypes` | `{}` | 개입 없이 원키 패스스루할 `buftype` 목록 (예: `{ "prompt" }`) |

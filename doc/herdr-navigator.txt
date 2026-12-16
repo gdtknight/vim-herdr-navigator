@@ -13,18 +13,21 @@ CONTENTS                                            *herdr-navigator-contents*
 ==============================================================================
 1. INTRODUCTION                                        *herdr-navigator-intro*
 
-vim-herdr-navigator unifies window split navigation inside Neovim/Vim and pane
-navigation inside Herdr TUI using `Ctrl+h/j/k/l`.
+vim-herdr-navigator unifies window split navigation, resize, and swap inside
+Neovim/Vim with pane operations in Herdr TUI (`$HERDR_PANE_ID`) and Herdr
+Desktop (`$HC_TERMINAL_ID` / `herdr-app`).
 
 Architecture highlights:
-- Editor -> Herdr: direct Unix domain socket (~0.5ms, 0 forks) via
+- Editor -> Herdr TUI: direct Unix domain socket (~0.5ms, 0 forks) via
   `vim.uv.new_pipe()` (Neovim 0.10+) or `ch_open('unix:...')` (Classic Vim),
   with automatic fallback to `bin/herdr-nav --focus-only` and stale-safe
   `herdr` CLI.
-- Herdr -> Editor: zero-dependency C99 Unix socket router (`bin/herdr-nav`,
+- Editor -> Herdr Desktop: non-blocking `herdr-app do pane.go` / `pane.resize`
+  / `pane.swap` adapter with stale `HERDR_APP_BIN_PATH` guard.
+- Herdr TUI -> Editor: zero-dependency C99 Unix socket router (`bin/herdr-nav`,
   ~5.8ms) with automatic `jq`-free POSIX `sh` fallback (`bin/herdr-nav.sh`).
 - Coexists with tmux (`$TMUX`) via `:TmuxNavigate*` delegation or direct
-  `tmux select-pane`.
+  `tmux select-pane` / `resize-pane` / `swap-pane`.
 
 ==============================================================================
 2. INSTALLATION & SETUP                                *herdr-navigator-setup*
@@ -66,24 +69,25 @@ keybinding snippets for `~/.config/herdr/config.toml`.
 :HerdrNavigateUp                                             *:HerdrNavigateUp*
 :HerdrNavigateRight                                       *:HerdrNavigateRight*
     Move to the adjacent split in the given direction (respecting `[count]`).
-    At a split edge, delegate focus to Herdr TUI (or tmux when configured).
+    At a split edge, delegate focus to Herdr TUI, Herdr Desktop (`herdr-app`),
+    or tmux when configured.
 
 :HerdrResizeLeft                                             *:HerdrResizeLeft*
 :HerdrResizeDown                                             *:HerdrResizeDown*
 :HerdrResizeUp                                                 *:HerdrResizeUp*
 :HerdrResizeRight                                           *:HerdrResizeRight*
     Resize the active split along the given direction (`[count]` overrides
-    `resize_amount`). Delegates to Herdr `pane.resize` (or `tmux resize-pane`)
-    when no same-axis internal split exists or the internal split cannot grow
-    or shrink further.
+    `resize_amount`). Delegates to Herdr TUI `pane.resize`, Herdr Desktop
+    `herdr-app do pane.resize`, or `tmux resize-pane` when no same-axis
+    internal split exists or the internal split cannot grow or shrink further.
 
 :HerdrSwapLeft                                                 *:HerdrSwapLeft*
 :HerdrSwapDown                                                 *:HerdrSwapDown*
 :HerdrSwapUp                                                     *:HerdrSwapUp*
 :HerdrSwapRight                                               *:HerdrSwapRight*
     Swap the current split's buffer with the adjacent split in the given
-    direction (following focus). At a split edge, delegates to Herdr
-    `pane.swap` (or `tmux swap-pane`).
+    direction (following focus). At a split edge, delegates to Herdr TUI
+    `pane.swap`, Herdr Desktop `herdr-app do pane.swap`, or `tmux swap-pane`.
 
 :HerdrNavigatorConfig                                   *:HerdrNavigatorConfig*
     Print ready-to-paste `config.toml` snippets for `plugin_action` and
@@ -123,8 +127,9 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
     at_edge                     ("stop" | "wrap", default: "stop")
         Behavior when hitting the outermost pane/split edge:
         - "stop": Stop at the outer boundary.
-        - "wrap": Wrap around to the opposite edge pane (via `pane.focus`) or
-                  opposite internal split.
+        - "wrap": Wrap around to the opposite edge pane in Herdr TUI (via
+                  `pane.focus`) or opposite internal split (in Herdr Desktop,
+                  only internal split wrap applies).
 
     terminal_mode               (boolean, default: false)
         Enable `<C-h/j/k/l>` mappings in `:terminal` mode. Automatically
@@ -137,7 +142,8 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
 
     zoom_behavior               ("preserve" | "disable" | "unzoom",
                                  default: "preserve")
-        Control navigation when the current Herdr pane is zoomed:
+        Control navigation when the current Herdr TUI pane is zoomed
+        (applies to Herdr TUI only):
         - "preserve": Keep Herdr's default zoom-preserving switch.
         - "disable":  Block leaving the zoomed pane.
         - "unzoom":   Call `pane.zoom(off)` before switching focus.

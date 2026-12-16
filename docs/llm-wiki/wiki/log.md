@@ -93,3 +93,10 @@
 ## [2026-12-11] update | Phase 1 MVP 구현 완료 및 격리 Herdr E2E 통과
 - 구현 완료: C99 Unix Socket 라우터(`native/herdr_nav.c`), POSIX `sh` 폴백(`bin/herdr-nav.sh`), Neovim 0.10+ Lua 플러그인(`lua/herdr_navigator/*`), Classic Vim 3단 백엔드(`plugin/`, `autoload/`), `README.md`, `doc/herdr-navigator.txt`
 - 검증 완료: `make test` 52/52 (Ubuntu+macOS CI) + `make test-e2e` 실제 `herdr 0.9.5` · `herdr plugin link` · `nvim` 2-split 왕복 · 줌 제어 8/8 전체 통과
+
+
+## [2026-12-16] update | Phase 2 기능 확장 완료 (P1-1, P1-2, P1-3)
+- P1-1 (#21 / PR #22): 커스텀 `keymaps` + `:HerdrNavigatorConfig` 자동 연동(TOML v1.0.0 이스케이프·POSIX 쿼팅) 및 `at_edge = "wrap"` 전 계층 구현 (4라운드 독립 리뷰 수렴)
+- P1-2 (#23 / PR #24): `pane.resize` & `pane.swap` 전 계층 구현 (`herdr-plugin.toml` 12종 액션, `bufhidden`/`winfixbuf`/`cmdwin`/`BufWinLeave` 보호, 정확 10진 `--amount` 문법, 3라운드 독립 리뷰 수렴)
+- P1-3 (#25 / PR #26): Herdr Desktop (`$HC_TERMINAL_ID` / `herdr-app 0.1.21` 실측 명령 `pane.go`, `pane.resize --px`, `pane.swap`) 비동기 어댑터(Neovim + Classic Vim) 및 `:checkhealth` 진단 구현
+- `vim-herdr-navigator-architecture-adr.md`, `overview.md` Phase 2 상태 동기화

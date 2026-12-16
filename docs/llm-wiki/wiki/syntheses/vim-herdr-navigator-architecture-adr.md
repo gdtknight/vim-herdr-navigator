@@ -36,8 +36,8 @@ status: active
 
 ### ADR-001: 타겟 플랫폼, 에디터 및 멀티플렉서 지원 범위
 - **결정**: 오픈소스 공개 수준의 **Neovim 0.10+ & Classic Vim 8+/9+ 하이브리드 플러그인** (macOS/Linux 우선).
-- **멀티플렉서 우선순위 체인**: 기본 `Herdr TUI ($HERDR_PANE_ID)` → `$TMUX` 공존 폴백 → 순수 `wincmd` (`mux_priority = "herdr_first" | "tmux_first"` 옵션으로 중첩 환경 우선순위 전환 지원).
-- **MVP 제외 (v0.2+ 확장 포인트 유지)**: Herdr Desktop (`$HC_TERMINAL_ID` / `herdr-app`)은 `lua/herdr_navigator/mux/` 어댑터 확장 지점만 보존하고 MVP 구현·검증 범위에서 제외.
+- **멀티플렉서 우선순위 체인**: 기본 `Herdr TUI ($HERDR_PANE_ID)` → `Herdr Desktop ($HC_TERMINAL_ID / herdr-app)` → `$TMUX` 공존 폴백 → 순수 `wincmd` (`mux_priority = "herdr_first" | "tmux_first"` 옵션으로 중첩 환경 우선순위 전환 지원).
+- **Phase 2 확장 구현 완료 (`v0.2.0` 로드맵)**: Herdr Desktop (`$HC_TERMINAL_ID` / `herdr-app do pane.go|pane.resize|pane.swap`, `herdr_desktop.lua` + Classic Vim 대칭), `keymaps` + `at_edge = "wrap"`, `pane.resize` & `pane.swap` 통합 완료.
 - **근거**: 표준 `plugin/` + `lua/` + `autoload/` 레이아웃으로 `lazy.nvim`, `vim-plug`, Vim8 `pack/` 모두에서 추가 복사(`dofile`) 없이 즉시 설치 가능.
 
 ### ADR-002: Herdr 외부 키 라우터 — 단일 C99 소켓 헬퍼 + Zero-build `POSIX sh` 폴백
@@ -83,7 +83,7 @@ status: active
   - **초기화·매핑 생명주기 계약**: `plugin/herdr_navigator.vim`은 커맨드(`:HerdrNavigateLeft/Down/Up/Right`, `:HerdrNavigatorConfig`)만 상시 등록. Neovim은 `setup()` 호출 시 매핑 등록(미호출 시 `VimEnter`에서 기존 키맵 미충돌 & `g:herdr_navigator_no_mappings ~= 1`일 때만 폴백 등록), Classic Vim은 `plugin/`에서 `g:herdr_navigator_no_mappings` 확인 후 즉시 등록. 기본 매핑은 `expr = true` + `remap = false`(원키 패스스루 시 무한 재귀 방지)와 `<Cmd>` 호출(`vim.v.count1` 보존; Terminal 모드는 `from_terminal = true` 전달)을 사용.
   - `$TMUX` 공존: `:TmuxNavigate*` 커맨드 존재 시 위임, 미존재 시 `tmux select-pane -L/-D/-U/-R` 직접 실행.
   - **폴백 & 에러 알림 디바운스**: 소켓 실패 시 stale-safe CLI 자동 폴백; 최종 실패 시 동일 오류 원인당 세션 내 1회만 `vim.notify(WARN)` 출력 + 마지막 오류 상세를 `:checkhealth herdr_navigator`에 보존.
-- **Phase 2 로드맵**: `pane.resize`, `pane.swap`, `at_edge = "wrap"`, `<C-\>` (`NavigatePrevious`), Herdr Desktop (`HC_TERMINAL_ID`).
+- **Phase 2 구현 완료**: `keymaps` + `at_edge = "wrap"` (#21), `pane.resize` & `pane.swap` (#23), Herdr Desktop `$HC_TERMINAL_ID` / `herdr-app` 어댑터 (#25). (`<C-\>` `NavigatePrevious`는 범위 제외)
 
 ### ADR-006: 무의존 자동화 테스트 전략
 - **결정**: 외부 테스트 플러그인 의존 없이 저장소 자체 테스트 스위트 구성 (`make test`).
