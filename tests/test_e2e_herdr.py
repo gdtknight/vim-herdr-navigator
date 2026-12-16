@@ -144,7 +144,9 @@ default_shell = "/bin/sh"
                 timeout=10,
             )
             assert inv.returncode == 0, f"plugin action invoke failed: {inv.stdout}\n{inv.stderr}"
-            time.sleep(0.2)
+            deadline = time.time() + 3.0
+            while time.time() < deadline and get_focused_pane(sock_path, pane1) != pane1:
+                time.sleep(0.05)
             assert get_focused_pane(sock_path, pane1) == pane1, "plugin_action left should focus pane1 from shell pane2"
             print("[PASS] e2e: herdr plugin action invoke executes bin/herdr-nav (pane2 -> pane1)")
 
@@ -157,7 +159,9 @@ default_shell = "/bin/sh"
                 timeout=10,
             )
             assert inv_r.returncode == 0, f"plugin action right failed: {inv_r.stderr}"
-            time.sleep(0.2)
+            deadline = time.time() + 3.0
+            while time.time() < deadline and get_focused_pane(sock_path, pane1) != pane2:
+                time.sleep(0.05)
             assert get_focused_pane(sock_path, pane1) == pane2, "plugin_action right should return to pane2"
             print("[PASS] e2e: herdr plugin action invoke right (pane1 -> pane2)")
 

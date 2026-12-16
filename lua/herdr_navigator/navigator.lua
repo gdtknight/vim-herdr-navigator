@@ -246,9 +246,14 @@ function M.resize(dir, ctx)
     return true
   end
 
-  mux.resize(dir, cfg, { amount = amount, herdr_amount = ctx.herdr_amount }, function()
-    schedule_restore_terminal(ctx, orig_win)
-  end)
+  mux.resize(
+    dir,
+    cfg,
+    { amount = amount, herdr_amount = ctx.herdr_amount, desktop_px = ctx.desktop_px },
+    function()
+      schedule_restore_terminal(ctx, orig_win)
+    end
+  )
 
   return true
 end

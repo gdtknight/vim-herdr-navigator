@@ -145,6 +145,17 @@ function! s:opt_herdr_resize_amount_str() abort
   return s:format_herdr_amount(g:herdr_navigator_herdr_resize_amount)
 endfunction
 
+function! s:opt_herdr_desktop_resize_px() abort
+  let l:v = get(g:, 'herdr_navigator_herdr_desktop_resize_px', 0)
+  if type(l:v) == v:t_number && l:v >= 1 && l:v <= 2000
+    return l:v
+  endif
+  if type(l:v) == v:t_float && l:v >= 1.0 && l:v <= 2000.0
+    return float2nr(floor(l:v))
+  endif
+  return 0
+endfunction
+
 function! s:opt_mux_priority() abort
   let l:v = get(g:, 'herdr_navigator_mux_priority', 'herdr_first')
   if index(['herdr_first', 'tmux_first'], l:v) >= 0
@@ -325,6 +336,14 @@ function! s:resolve_herdr_bin() abort
   return !empty(l:path_bin) ? l:path_bin : ''
 endfunction
 
+function! s:resolve_herdr_app_bin() abort
+  if !empty($HERDR_APP_BIN_PATH) && executable($HERDR_APP_BIN_PATH)
+    return $HERDR_APP_BIN_PATH
+  endif
+  let l:path_bin = exepath('herdr-app')
+  return !empty(l:path_bin) && executable(l:path_bin) ? l:path_bin : ''
+endfunction
+
 function! s:resolve_router_bin() abort
   let l:cand = s:plugin_root . '/bin/herdr-nav'
   return executable(l:cand) ? l:cand : ''
@@ -332,16 +351,21 @@ endfunction
 
 function! herdr_navigator#resolve_backend() abort
   let l:in_herdr = !empty($HERDR_PANE_ID)
+  let l:in_desktop = !empty($HC_TERMINAL_ID)
   let l:in_tmux = s:opt_tmux_fallback() && !empty($TMUX)
   if s:opt_mux_priority() ==# 'tmux_first'
     if l:in_tmux
       return 'tmux'
     elseif l:in_herdr
       return 'herdr_tui'
+    elseif l:in_desktop
+      return 'herdr_desktop'
     endif
   else
     if l:in_herdr
       return 'herdr_tui'
+    elseif l:in_desktop
+      return 'herdr_desktop'
     elseif l:in_tmux
       return 'tmux'
     endif
@@ -645,11 +669,30 @@ function! s:handle_cli_exit(herdr_bin, ctx, out, status) abort
   call s:finish_nav(a:ctx, l:info.changed, l:info.reason)
 endfunction
 
+function! s:cancel_job_timer(st) abort
+  if a:st.timer != -1
+    let l:tid = a:st.timer
+    let a:st.timer = -1
+    silent! call timer_stop(l:tid)
+  endif
+endfunction
+
 function! s:maybe_finish_job(st, on_done) abort
   if !a:st.done && a:st.exited && a:st.closed
     let a:st.done = 1
+    call s:cancel_job_timer(a:st)
     call a:on_done(a:st.out, a:st.status)
   endif
+endfunction
+
+function! s:handle_job_timeout(st, job, on_done) abort
+  let a:st.timer = -1
+  if a:st.done
+    return
+  endif
+  let a:st.done = 1
+  silent! call job_stop(a:job)
+  call a:on_done(a:st.out, 1)
 endfunction
 
 function! s:on_job_close(st, on_done) abort
@@ -665,7 +708,7 @@ endfunction
 
 function! s:run_cli_cmd(cmd, on_done) abort
   if has('job')
-    let l:st = {'out': [], 'closed': 0, 'exited': 0, 'status': 0, 'done': 0}
+    let l:st = {'out': [], 'closed': 0, 'exited': 0, 'status': 0, 'done': 0, 'timer': -1}
     let l:job = job_start(a:cmd, {
           \ 'out_cb': {ch, msg -> add(l:st.out, msg)},
           \ 'close_cb': {ch -> s:on_job_close(l:st, a:on_done)},
@@ -674,6 +717,10 @@ function! s:run_cli_cmd(cmd, on_done) abort
     if job_status(l:job) ==# 'fail' && !l:st.done
       let l:st.done = 1
       call a:on_done([], 1)
+      return
+    endif
+    if has('timers') && !l:st.done
+      let l:st.timer = timer_start(3000, {tid -> s:handle_job_timeout(l:st, l:job, a:on_done)})
     endif
   else
     let l:res = system(join(map(copy(a:cmd), 'shellescape(v:val)'), ' '))
@@ -853,6 +900,142 @@ function! s:herdr_navigate(ctx) abort
         \ )
 endfunction
 
+function! s:decode_json_object(text) abort
+  if empty(a:text)
+    return {}
+  endif
+  try
+    let l:full = json_decode(a:text)
+    if type(l:full) == v:t_dict
+      return l:full
+    endif
+  catch
+  endtry
+  for l:line in split(a:text, '\r\?\n')
+    let l:trimmed = substitute(l:line, '^\s\+\|\s\+$', '', 'g')
+    if empty(l:trimmed)
+      continue
+    endif
+    try
+      let l:val = json_decode(l:trimmed)
+      if type(l:val) == v:t_dict
+        return l:val
+      endif
+    catch
+    endtry
+  endfor
+  return {}
+endfunction
+
+function! s:parse_desktop_result(text) abort
+  let l:decoded = s:decode_json_object(a:text)
+  if empty(l:decoded)
+    return {'ok': 1, 'changed': 1, 'reason': '', 'err': ''}
+  endif
+  let l:res = s:dict_get_dict(l:decoded, 'result')
+  if s:has_rpc_error(l:decoded)
+    let l:e = l:decoded.error
+    let l:msg = type(l:e) == v:t_string ? l:e : json_encode(l:e)
+    return {'ok': 0, 'changed': 0, 'reason': 'desktop_error', 'err': l:msg}
+  endif
+  if (has_key(l:decoded, 'ok') && l:decoded.ok is# v:false)
+        \ || (has_key(l:res, 'ok') && l:res.ok is# v:false)
+    let l:ereason = get(l:decoded, 'reason', '')
+    if type(l:ereason) != v:t_string || empty(l:ereason)
+      let l:ereason = get(l:res, 'reason', '')
+    endif
+    if type(l:ereason) != v:t_string || empty(l:ereason)
+      let l:ereason = 'desktop_error'
+    endif
+    return {'ok': 0, 'changed': 0, 'reason': l:ereason, 'err': l:ereason}
+  endif
+
+  let l:focus = s:dict_get_dict(l:res, 'focus')
+  let l:changed = 1
+  if (has_key(l:decoded, 'changed') && l:decoded.changed is# v:false)
+        \ || (has_key(l:res, 'changed') && l:res.changed is# v:false)
+        \ || (has_key(l:focus, 'changed') && l:focus.changed is# v:false)
+    let l:changed = 0
+  endif
+  if l:changed
+    return {'ok': 1, 'changed': 1, 'reason': '', 'err': ''}
+  endif
+  let l:reason = get(l:decoded, 'reason', '')
+  if type(l:reason) != v:t_string || empty(l:reason)
+    let l:reason = get(l:res, 'reason', '')
+  endif
+  if type(l:reason) != v:t_string || empty(l:reason)
+    let l:reason = get(l:focus, 'reason', '')
+  endif
+  if type(l:reason) != v:t_string || empty(l:reason)
+    let l:reason = 'no_neighbor'
+  endif
+  return {'ok': 1, 'changed': 0, 'reason': l:reason, 'err': ''}
+endfunction
+
+function! s:handle_desktop_nav_exit(ctx, out, status) abort
+  if a:status != 0
+    call s:record_error('desktop_pane.go_failed', 'herdr-app do pane.go exited with ' . a:status)
+    call s:finish_nav(a:ctx, 0)
+    return
+  endif
+  let l:info = s:parse_desktop_result(join(a:out, "\n"))
+  if !l:info.ok
+    call s:record_error('desktop_pane.go_err', 'herdr-app do pane.go error: ' . l:info.err)
+    call s:finish_nav(a:ctx, 0, l:info.reason)
+    return
+  endif
+  call s:finish_nav(a:ctx, l:info.changed, l:info.reason)
+endfunction
+
+function! s:herdr_desktop_navigate(ctx) abort
+  if s:in_flight
+    call s:maybe_restore_term(a:ctx)
+    return
+  endif
+  let s:in_flight = 1
+  let l:app_bin = s:resolve_herdr_app_bin()
+  if empty(l:app_bin)
+    call s:record_error('no_herdr_app_bin', 'no usable herdr-app binary found')
+    call s:finish_nav(a:ctx, 0)
+    return
+  endif
+  let l:cmd = [l:app_bin, 'do', 'pane.go', '--direction', a:ctx.dir]
+  call s:run_cli_cmd(l:cmd, {out, status -> s:handle_desktop_nav_exit(a:ctx, out, status)})
+endfunction
+
+function! s:handle_desktop_action_exit(ctx, subcmd, out, status) abort
+  if a:status != 0
+    call s:record_error('desktop_' . a:subcmd . '_failed', 'herdr-app do ' . a:subcmd . ' exited with ' . a:status)
+  else
+    let l:info = s:parse_desktop_result(join(a:out, "\n"))
+    if !l:info.ok
+      call s:record_error('desktop_' . a:subcmd . '_err', 'herdr-app do ' . a:subcmd . ' error: ' . l:info.err)
+    endif
+  endif
+  call s:finish_action(a:ctx)
+endfunction
+
+function! s:herdr_desktop_action(ctx) abort
+  if s:in_flight
+    call s:maybe_restore_term(a:ctx)
+    return
+  endif
+  let s:in_flight = 1
+  let l:app_bin = s:resolve_herdr_app_bin()
+  if empty(l:app_bin)
+    call s:record_error('no_herdr_app_bin', 'no usable herdr-app binary found')
+    call s:finish_action(a:ctx)
+    return
+  endif
+  let l:subcmd = 'pane.' . a:ctx.action
+  let l:cmd = [l:app_bin, 'do', l:subcmd, '--direction', a:ctx.dir]
+  if a:ctx.action ==# 'resize' && get(a:ctx, 'desktop_px', 0) > 0
+    call extend(l:cmd, ['--px', string(a:ctx.desktop_px)])
+  endif
+  call s:run_cli_cmd(l:cmd, {out, status -> s:handle_desktop_action_exit(a:ctx, l:subcmd, out, status)})
+endfunction
+
 function! s:handle_tmux_exit(ctx, status) abort
   if a:status != 0
     call s:maybe_restore_term(a:ctx)
@@ -904,6 +1087,8 @@ function! herdr_navigator#navigate(dir, ...) abort
   let l:backend = herdr_navigator#resolve_backend()
   if l:backend ==# 'herdr_tui'
     call s:herdr_navigate(l:ctx)
+  elseif l:backend ==# 'herdr_desktop'
+    call s:herdr_desktop_navigate(l:ctx)
   elseif l:backend ==# 'tmux'
     call s:tmux_navigate(l:ctx)
   else
@@ -1066,6 +1251,7 @@ function! herdr_navigator#resize(dir, ...) abort
         \ 'dir': a:dir,
         \ 'amount': l:amount,
         \ 'herdr_amount_str': s:opt_herdr_resize_amount_str(),
+        \ 'desktop_px': s:opt_herdr_desktop_resize_px(),
         \ 'pane_id': $HERDR_PANE_ID,
         \ 'from_term': l:from_term,
         \ 'orig_win': l:orig_win,
@@ -1080,6 +1266,8 @@ function! herdr_navigator#resize(dir, ...) abort
   let l:backend = herdr_navigator#resolve_backend()
   if l:backend ==# 'herdr_tui'
     call s:herdr_pane_action(l:ctx)
+  elseif l:backend ==# 'herdr_desktop'
+    call s:herdr_desktop_action(l:ctx)
   elseif l:backend ==# 'tmux'
     call s:tmux_resize(l:ctx)
   else
@@ -1198,6 +1386,8 @@ function! herdr_navigator#swap(dir, ...) abort
   let l:backend = herdr_navigator#resolve_backend()
   if l:backend ==# 'herdr_tui'
     call s:herdr_pane_action(l:ctx)
+  elseif l:backend ==# 'herdr_desktop'
+    call s:herdr_desktop_action(l:ctx)
   elseif l:backend ==# 'tmux'
     call s:tmux_swap(l:ctx)
   else
@@ -1334,11 +1524,18 @@ function! herdr_navigator#config_snippet() abort
   let l:amount_flag = !empty(l:amt_str) ? (' --amount ' . l:amt_str) : ''
   let l:nav_bin_sh = s:shell_quote(s:plugin_root . '/bin/herdr-nav')
   let l:root_sh = s:sanitize_comment(s:shell_quote(s:plugin_root))
+  let l:desktop_note = (!empty($HC_TERMINAL_ID) && empty($HERDR_PANE_ID))
+        \ ? '# Note: Herdr Desktop ($HC_TERMINAL_ID) detected; ~/.config/herdr/config.toml and herdr-nav apply to Herdr TUI only.'
+        \ : ''
   if l:has_custom
-    let l:lines = [
+    let l:lines = []
+    if !empty(l:desktop_note)
+      call add(l:lines, l:desktop_note)
+    endif
+    call extend(l:lines, [
           \ '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
           \ '',
-          \ ]
+          \ ])
     for l:dir in l:dirs
       if has_key(l:resolved, l:dir)
         let l:hk = l:resolved[l:dir]
@@ -1368,12 +1565,16 @@ function! herdr_navigator#config_snippet() abort
     return join(l:lines, "\n")
   endif
 
-  let l:lines = [
+  let l:lines = []
+  if !empty(l:desktop_note)
+    call add(l:lines, l:desktop_note)
+  endif
+  call extend(l:lines, [
         \ '# Option 1 (Recommended): herdr plugin link + plugin_action',
         \ '# Run once:',
         \ '#   herdr plugin link ' . l:root_sh,
         \ '# Then add to ~/.config/herdr/config.toml:',
-        \ ]
+        \ ])
   if l:at_edge ==# 'wrap'
     call add(l:lines, '# (For wrap in non-Vim panes, export HERDR_NAV_AT_EDGE=wrap)')
   endif

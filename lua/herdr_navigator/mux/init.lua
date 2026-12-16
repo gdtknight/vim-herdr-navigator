@@ -1,28 +1,35 @@
 local herdr_tui = require("herdr_navigator.mux.herdr_tui")
+local herdr_desktop = require("herdr_navigator.mux.herdr_desktop")
 local tmux = require("herdr_navigator.mux.tmux")
 
 local M = {}
 
 function M.resolve_backend(cfg)
-  local in_herdr = herdr_tui.is_active()
+  local in_herdr_tui = herdr_tui.is_active()
+  local in_herdr_desktop = herdr_desktop.is_active()
   local in_tmux = cfg.tmux_fallback and tmux.is_active()
 
   if cfg.mux_priority == "tmux_first" then
     if in_tmux then
       return "tmux", tmux
     end
-    if in_herdr then
+    if in_herdr_tui then
       return "herdr_tui", herdr_tui
     end
+    if in_herdr_desktop then
+      return "herdr_desktop", herdr_desktop
+    end
   else
-    if in_herdr then
+    if in_herdr_tui then
       return "herdr_tui", herdr_tui
+    end
+    if in_herdr_desktop then
+      return "herdr_desktop", herdr_desktop
     end
     if in_tmux then
       return "tmux", tmux
     end
   end
-  -- Phase 2 extension point: Herdr Desktop (HC_TERMINAL_ID)
   return nil, nil
 end
 

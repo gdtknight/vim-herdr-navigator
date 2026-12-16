@@ -13,18 +13,21 @@ CONTENTS                                            *herdr-navigator-contents*
 ==============================================================================
 1. INTRODUCTION                                        *herdr-navigator-intro*
 
-vim-herdr-navigator unifies window split navigation inside Neovim/Vim and pane
-navigation inside Herdr TUI using `Ctrl+h/j/k/l`.
+vim-herdr-navigator unifies window split navigation, resize, and swap inside
+Neovim/Vim with pane operations in Herdr TUI (`$HERDR_PANE_ID`) and Herdr
+Desktop (`$HC_TERMINAL_ID` / `herdr-app`).
 
 Architecture highlights:
-- Editor -> Herdr: direct Unix domain socket (~0.5ms, 0 forks) via
+- Editor -> Herdr TUI: direct Unix domain socket (~0.5ms, 0 forks) via
   `vim.uv.new_pipe()` (Neovim 0.10+) or `ch_open('unix:...')` (Classic Vim),
   with automatic fallback to `bin/herdr-nav --focus-only` and stale-safe
   `herdr` CLI.
-- Herdr -> Editor: zero-dependency C99 Unix socket router (`bin/herdr-nav`,
+- Editor -> Herdr Desktop: non-blocking `herdr-app do pane.go` / `pane.resize`
+  / `pane.swap` adapter with stale `HERDR_APP_BIN_PATH` guard.
+- Herdr TUI -> Editor: zero-dependency C99 Unix socket router (`bin/herdr-nav`,
   ~5.8ms) with automatic `jq`-free POSIX `sh` fallback (`bin/herdr-nav.sh`).
 - Coexists with tmux (`$TMUX`) via `:TmuxNavigate*` delegation or direct
-  `tmux select-pane`.
+  `tmux select-pane` / `resize-pane` / `swap-pane`.
 
 ==============================================================================
 2. INSTALLATION & SETUP                                *herdr-navigator-setup*
@@ -66,24 +69,25 @@ keybinding snippets for `~/.config/herdr/config.toml`.
 :HerdrNavigateUp                                             *:HerdrNavigateUp*
 :HerdrNavigateRight                                       *:HerdrNavigateRight*
     Move to the adjacent split in the given direction (respecting `[count]`).
-    At a split edge, delegate focus to Herdr TUI (or tmux when configured).
+    At a split edge, delegate focus to Herdr TUI, Herdr Desktop (`herdr-app`),
+    or tmux when configured.
 
 :HerdrResizeLeft                                             *:HerdrResizeLeft*
 :HerdrResizeDown                                             *:HerdrResizeDown*
 :HerdrResizeUp                                                 *:HerdrResizeUp*
 :HerdrResizeRight                                           *:HerdrResizeRight*
     Resize the active split along the given direction (`[count]` overrides
-    `resize_amount`). Delegates to Herdr `pane.resize` (or `tmux resize-pane`)
-    when no same-axis internal split exists or the internal split cannot grow
-    or shrink further.
+    `resize_amount`). Delegates to Herdr TUI `pane.resize`, Herdr Desktop
+    `herdr-app do pane.resize`, or `tmux resize-pane` when no same-axis
+    internal split exists or the internal split cannot grow or shrink further.
 
 :HerdrSwapLeft                                                 *:HerdrSwapLeft*
 :HerdrSwapDown                                                 *:HerdrSwapDown*
 :HerdrSwapUp                                                     *:HerdrSwapUp*
 :HerdrSwapRight                                               *:HerdrSwapRight*
     Swap the current split's buffer with the adjacent split in the given
-    direction (following focus). At a split edge, delegates to Herdr
-    `pane.swap` (or `tmux swap-pane`).
+    direction (following focus). At a split edge, delegates to Herdr TUI
+    `pane.swap`, Herdr Desktop `herdr-app do pane.swap`, or `tmux swap-pane`.
 
 :HerdrNavigatorConfig                                   *:HerdrNavigatorConfig*
     Print ready-to-paste `config.toml` snippets for `plugin_action` and
@@ -113,14 +117,19 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
         (1..500; overridden per call by `[count]`).
 
     herdr_resize_amount         (number|nil, default: nil)
-        Optional float ratio (0.0001..100) passed as `amount` to Herdr
+        Optional float ratio (0.0001..100) passed as `amount` to Herdr TUI
         `pane.resize`. When `nil`, Herdr's native default step is used.
+
+    herdr_desktop_resize_px     (number|nil, default: nil)
+        Optional integer pixels (1..2000) passed as `--px` to Herdr Desktop
+        `herdr-app do pane.resize`. When `nil`, Herdr Desktop uses 40px.
 
     at_edge                     ("stop" | "wrap", default: "stop")
         Behavior when hitting the outermost pane/split edge:
         - "stop": Stop at the outer boundary.
-        - "wrap": Wrap around to the opposite edge pane (via `pane.focus`) or
-                  opposite internal split.
+        - "wrap": Wrap around to the opposite edge pane in Herdr TUI (via
+                  `pane.focus`) or opposite internal split (in Herdr Desktop,
+                  only internal split wrap applies).
 
     terminal_mode               (boolean, default: false)
         Enable `<C-h/j/k/l>` mappings in `:terminal` mode. Automatically
@@ -133,7 +142,8 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
 
     zoom_behavior               ("preserve" | "disable" | "unzoom",
                                  default: "preserve")
-        Control navigation when the current Herdr pane is zoomed:
+        Control navigation when the current Herdr TUI pane is zoomed
+        (applies to Herdr TUI only):
         - "preserve": Keep Herdr's default zoom-preserving switch.
         - "disable":  Block leaving the zoomed pane.
         - "unzoom":   Call `pane.zoom(off)` before switching focus.
@@ -151,7 +161,8 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
 
     mux_priority                ("herdr_first" | "tmux_first",
                                  default: "herdr_first")
-        Precedence when both `$HERDR_PANE_ID` and `$TMUX` are set.
+        Precedence when Herdr (`$HERDR_PANE_ID` / `$HC_TERMINAL_ID`) and
+        `$TMUX` are set simultaneously.
 
     socket_timeout_ms           (number, default: 100)
         Unix socket RPC timeout in milliseconds.
@@ -165,7 +176,8 @@ Classic Vim globals (`g:herdr_navigator_*`):
     `g:herdr_navigator_resize_keymaps`       (default: {} opt-in)
     `g:herdr_navigator_swap_keymaps`         (default: {} opt-in)
     `g:herdr_navigator_resize_amount`        (default: 3)
-    `g:herdr_navigator_herdr_resize_amount`  (default: unset)
+    `g:herdr_navigator_herdr_resize_amount`    (default: unset)
+    `g:herdr_navigator_herdr_desktop_resize_px` (default: unset; 1..2000)
     `g:herdr_navigator_at_edge`              (default: 'stop'; 'stop'|'wrap')
     `g:herdr_navigator_terminal_mode`      (default: 0)
     `g:herdr_navigator_save_on_switch`     (default: 'none'; 0/1/2 accepted)
@@ -197,7 +209,8 @@ In Neovim, run: >vim
     :checkhealth herdr_navigator
 <
 Checks Neovim version, `bin/herdr-nav` build status (`c99` vs `sh`),
-`HERDR_PANE_ID` / `HERDR_SOCKET_PATH` live `ping`, stale `HERDR_BIN_PATH`,
+`HERDR_PANE_ID` / `HERDR_SOCKET_PATH` live `ping`, `HC_TERMINAL_ID` /
+`herdr-app` availability, stale `HERDR_BIN_PATH` / `HERDR_APP_BIN_PATH`,
 and the last recorded navigation error.
 
 ==============================================================================

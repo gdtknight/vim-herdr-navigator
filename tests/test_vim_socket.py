@@ -65,7 +65,17 @@ def run_vim_script(
     rtp_root: Path | None = None,
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    for k in ("HERDR_PANE_ID", "HERDR_ACTIVE_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "TMUX"):
+    for k in (
+        "HERDR_PANE_ID",
+        "HERDR_ACTIVE_PANE_ID",
+        "HERDR_SOCKET_PATH",
+        "HERDR_BIN_PATH",
+        "HERDR_NAV_ZOOM_BEHAVIOR",
+        "HERDR_NAV_AT_EDGE",
+        "HC_TERMINAL_ID",
+        "HERDR_APP_BIN_PATH",
+        "TMUX",
+    ):
         env.pop(k, None)
     env.update(extra_env)
     use_root = rtp_root if rtp_root is not None else ROOT
@@ -719,6 +729,124 @@ endwhile
             srv.stop()
 
 
+def test_12_vim_herdr_desktop_adapter() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        mock_dir = Path(td) / "bin"
+        mock_dir.mkdir()
+        log_file = Path(td) / "desktop.log"
+        target_file = Path(td) / "desk_vim.txt"
+        target_file.write_text("orig\n", encoding="utf-8")
+
+        mock_app = mock_dir / "herdr-app"
+        mock_app.write_text(
+            f"#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> '{log_file}'\n"
+            f"if [ \"${{MOCK_DESKTOP_FAIL:-0}}\" = \"1\" ]; then\n"
+            f"  exit 1\n"
+            f"fi\n"
+            f"if [ \"${{MOCK_DESKTOP_NOCHANGE:-0}}\" = \"1\" ]; then\n"
+            f"  printf '  \\r\\n{{\\n  \"changed\": false\\n}}\\r\\n'\n"
+            f"  exit 0\n"
+            f"fi\n"
+            f"if [ \"${{MOCK_DESKTOP_ERR_JSON:-0}}\" = \"1\" ]; then\n"
+            f"  printf '{{\"ok\":false,\"error\":\"window busy\"}}\\n'\n"
+            f"  exit 0\n"
+            f"fi\n",
+            encoding="utf-8",
+        )
+        mock_app.chmod(0o755)
+
+        script = f"""
+let g:herdr_navigator_save_on_switch = 'update'
+let g:herdr_navigator_herdr_desktop_resize_px = 64.9
+let s:dk_snip = herdr_navigator#config_snippet()
+call writefile([string(stridx(s:dk_snip, 'Herdr Desktop ($HC_TERMINAL_ID) detected') >= 0)], '{td}/snip.txt')
+edit {target_file}
+call setline(1, 'vim-desktop-saved')
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call herdr_navigator#resize('down', 3)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call herdr_navigator#swap('left')
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+" Boundary/invalid desktop px (0.9999999, 2000.00001, NaN) must omit --px
+let g:herdr_navigator_herdr_desktop_resize_px = 0.9999999
+call herdr_navigator#resize('up', 3)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+" Pretty-printed multi-line + CRLF changed=false must not save buffer
+let $MOCK_DESKTOP_NOCHANGE = '1'
+call setline(1, 'unsaved-nochange')
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+let $MOCK_DESKTOP_NOCHANGE = ''
+" Exit-0 JSON error must record error and not save buffer
+let $MOCK_DESKTOP_ERR_JSON = '1'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([herdr_navigator#get_last_error()], '{td}/json_err.txt')
+let $MOCK_DESKTOP_ERR_JSON = ''
+" Non-zero exit must record error and clear in_flight
+let $MOCK_DESKTOP_FAIL = '1'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([string(herdr_navigator#is_in_flight()), herdr_navigator#get_last_error()], '{td}/err.txt')
+"""
+        proc = run_vim_script(
+            script,
+            {
+                "HC_TERMINAL_ID": "t99",
+                "HERDR_APP_BIN_PATH": str(mock_dir / "deleted-herdr-app"),
+                "PATH": f"{mock_dir}:{os.environ.get('PATH', '')}",
+            },
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert (Path(td) / "snip.txt").read_text(encoding="utf-8").strip() == "1", "config_snippet must note Herdr Desktop"
+        assert target_file.read_text(encoding="utf-8").strip() == "vim-desktop-saved"
+        calls = log_file.read_text(encoding="utf-8").strip().splitlines()
+        assert calls == [
+            "do pane.go --direction right",
+            "do pane.resize --direction down --px 64",
+            "do pane.swap --direction left",
+            "do pane.resize --direction up",
+            "do pane.go --direction left",
+            "do pane.go --direction left",
+            "do pane.go --direction left",
+        ], calls
+        assert "window busy" in (Path(td) / "json_err.txt").read_text(encoding="utf-8")
+        err_lines = (Path(td) / "err.txt").read_text(encoding="utf-8").strip().splitlines()
+        assert err_lines[0] == "0", f"in_flight leaked: {err_lines}"
+        assert "pane.go" in err_lines[1], f"expected error recorded: {err_lines}"
+        print("[PASS] vim-socket: Herdr Desktop (HC_TERMINAL_ID / herdr-app) navigate, resize, swap, errors")
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -743,7 +871,8 @@ def main() -> None:
     test_09_vim_newline_only_cli_output_no_e684()
     test_10_vim_socket_at_edge_wrap()
     test_11_vim_socket_resize_and_swap()
-    print("[OK] All 11 Classic Vim socket integration tests passed.")
+    test_12_vim_herdr_desktop_adapter()
+    print("[OK] All 12 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":
