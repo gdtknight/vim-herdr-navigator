@@ -280,11 +280,18 @@ function M.config_snippet()
   local nav_bin_sh = shell_quote(root .. "/bin/herdr-nav")
   local root_sh = sanitize_comment(shell_quote(root))
   local amount_flag = format_herdr_amount_flag(cfg.herdr_resize_amount)
+  local in_desktop_only = (vim.env.HC_TERMINAL_ID ~= nil and vim.env.HC_TERMINAL_ID ~= "")
+    and (vim.env.HERDR_PANE_ID == nil or vim.env.HERDR_PANE_ID == "")
+  local desktop_note = in_desktop_only
+      and "# Note: Herdr Desktop ($HC_TERMINAL_ID) detected; ~/.config/herdr/config.toml and herdr-nav apply to Herdr TUI only."
+    or nil
   if has_custom_keys then
-    local lines = {
-      '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
-      "",
-    }
+    local lines = {}
+    if desktop_note then
+      lines[#lines + 1] = desktop_note
+    end
+    lines[#lines + 1] = '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml'
+    lines[#lines + 1] = ""
     for _, dir in ipairs(dirs) do
       local hk = resolved_keys[dir]
       local raw_unmapped = unmapped_keys[dir]
@@ -317,12 +324,14 @@ function M.config_snippet()
     return table.concat(lines, "\n")
   end
 
-  local lines = {
-    "# Option 1 (Recommended): herdr plugin link + plugin_action",
-    "# Run once:",
-    "#   herdr plugin link " .. root_sh,
-    "# Then add to ~/.config/herdr/config.toml:",
-  }
+  local lines = {}
+  if desktop_note then
+    lines[#lines + 1] = desktop_note
+  end
+  lines[#lines + 1] = "# Option 1 (Recommended): herdr plugin link + plugin_action"
+  lines[#lines + 1] = "# Run once:"
+  lines[#lines + 1] = "#   herdr plugin link " .. root_sh
+  lines[#lines + 1] = "# Then add to ~/.config/herdr/config.toml:"
   if cfg.at_edge == "wrap" then
     lines[#lines + 1] = "# (For wrap in non-Vim panes, export HERDR_NAV_AT_EDGE=wrap)"
   end

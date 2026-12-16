@@ -745,7 +745,12 @@ def test_12_vim_herdr_desktop_adapter() -> None:
             f"  exit 1\n"
             f"fi\n"
             f"if [ \"${{MOCK_DESKTOP_NOCHANGE:-0}}\" = \"1\" ]; then\n"
-            f"  printf '\\n{{\"changed\":false}}\\n'\n"
+            f"  printf '  \\r\\n{{\\n  \"changed\": false\\n}}\\r\\n'\n"
+            f"  exit 0\n"
+            f"fi\n"
+            f"if [ \"${{MOCK_DESKTOP_ERR_JSON:-0}}\" = \"1\" ]; then\n"
+            f"  printf '{{\"ok\":false,\"error\":\"window busy\"}}\\n'\n"
+            f"  exit 0\n"
             f"fi\n",
             encoding="utf-8",
         )
@@ -754,6 +759,8 @@ def test_12_vim_herdr_desktop_adapter() -> None:
         script = f"""
 let g:herdr_navigator_save_on_switch = 'update'
 let g:herdr_navigator_herdr_desktop_resize_px = 64.9
+let s:dk_snip = herdr_navigator#config_snippet()
+call writefile([string(stridx(s:dk_snip, 'Herdr Desktop ($HC_TERMINAL_ID) detected') >= 0)], '{td}/snip.txt')
 edit {target_file}
 call setline(1, 'vim-desktop-saved')
 call herdr_navigator#navigate('right', 1)
@@ -782,7 +789,7 @@ while herdr_navigator#is_in_flight() && i < 150
   sleep 10m
   let i += 1
 endwhile
-" changed=false must not save buffer
+" Pretty-printed multi-line + CRLF changed=false must not save buffer
 let $MOCK_DESKTOP_NOCHANGE = '1'
 call setline(1, 'unsaved-nochange')
 call herdr_navigator#navigate('left', 1)
@@ -792,6 +799,16 @@ while herdr_navigator#is_in_flight() && i < 150
   let i += 1
 endwhile
 let $MOCK_DESKTOP_NOCHANGE = ''
+" Exit-0 JSON error must record error and not save buffer
+let $MOCK_DESKTOP_ERR_JSON = '1'
+call herdr_navigator#navigate('left', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call writefile([herdr_navigator#get_last_error()], '{td}/json_err.txt')
+let $MOCK_DESKTOP_ERR_JSON = ''
 " Non-zero exit must record error and clear in_flight
 let $MOCK_DESKTOP_FAIL = '1'
 call herdr_navigator#navigate('left', 1)
@@ -811,6 +828,7 @@ call writefile([string(herdr_navigator#is_in_flight()), herdr_navigator#get_last
             },
         )
         assert proc.returncode == 0, proc.stderr
+        assert (Path(td) / "snip.txt").read_text(encoding="utf-8").strip() == "1", "config_snippet must note Herdr Desktop"
         assert target_file.read_text(encoding="utf-8").strip() == "vim-desktop-saved"
         calls = log_file.read_text(encoding="utf-8").strip().splitlines()
         assert calls == [
@@ -820,7 +838,9 @@ call writefile([string(herdr_navigator#is_in_flight()), herdr_navigator#get_last
             "do pane.resize --direction up",
             "do pane.go --direction left",
             "do pane.go --direction left",
+            "do pane.go --direction left",
         ], calls
+        assert "window busy" in (Path(td) / "json_err.txt").read_text(encoding="utf-8")
         err_lines = (Path(td) / "err.txt").read_text(encoding="utf-8").strip().splitlines()
         assert err_lines[0] == "0", f"in_flight leaked: {err_lines}"
         assert "pane.go" in err_lines[1], f"expected error recorded: {err_lines}"

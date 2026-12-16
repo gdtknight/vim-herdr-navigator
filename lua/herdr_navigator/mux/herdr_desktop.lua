@@ -56,31 +56,60 @@ function M.resolve_app_bin()
   return nil
 end
 
-local function parse_desktop_result(stdout)
+local function decode_json_object(stdout)
   if type(stdout) ~= "string" or stdout == "" then
-    return true, nil
+    return nil
   end
-  local first_line = stdout:match("([^\r\n]+)")
-  if not first_line then
-    return true, nil
+  local ok_full, full = pcall(vim.json.decode, stdout)
+  if ok_full and type(full) == "table" then
+    return full
   end
-  local ok, decoded = pcall(vim.json.decode, first_line)
-  if not ok or type(decoded) ~= "table" then
-    return true, nil
+  for line in stdout:gmatch("[^\r\n]+") do
+    if line:match("%S") then
+      local ok_ln, parsed = pcall(vim.json.decode, line)
+      if ok_ln and type(parsed) == "table" then
+        return parsed
+      end
+    end
+  end
+  return nil
+end
+
+local function parse_desktop_result(stdout)
+  local decoded = decode_json_object(stdout)
+  if not decoded then
+    return true, true, nil, nil
   end
   local res = type(decoded.result) == "table" and decoded.result or nil
+  local err_val = decoded.error
+  if err_val ~= nil and err_val ~= vim.NIL then
+    local msg = type(err_val) == "string" and err_val or vim.json.encode(err_val)
+    return false, false, "desktop_error", msg
+  end
+  if decoded.ok == false or (res and res.ok == false) then
+    local reason = type(decoded.reason) == "string" and decoded.reason or nil
+    if not reason and res and type(res.reason) == "string" then
+      reason = res.reason
+    end
+    return false, false, reason or "desktop_error", reason or "command returned ok=false"
+  end
+
+  local focus = res and type(res.focus) == "table" and res.focus or nil
   local changed = true
-  if decoded.changed == false or (res and res.changed == false) then
+  if decoded.changed == false or (res and res.changed == false) or (focus and focus.changed == false) then
     changed = false
   end
   if changed then
-    return true, nil
+    return true, true, nil, nil
   end
   local reason = type(decoded.reason) == "string" and decoded.reason or nil
   if not reason and res and type(res.reason) == "string" then
     reason = res.reason
   end
-  return false, reason or "no_neighbor"
+  if not reason and focus and type(focus.reason) == "string" then
+    reason = focus.reason
+  end
+  return true, false, reason or "no_neighbor", nil
 end
 
 local function resolve_px(raw_px)
@@ -138,7 +167,12 @@ local function run_app_do(subcmd, args, cfg, on_done)
       complete({ ok = false, changed = false, reason = "cli_error" })
       return
     end
-    local changed, reason = parse_desktop_result(res.stdout)
+    local ok_res, changed, reason, err_detail = parse_desktop_result(res.stdout)
+    if not ok_res then
+      record_error(cfg, "desktop_" .. subcmd .. "_err", "herdr-app do " .. subcmd .. " error: " .. tostring(err_detail))
+      complete({ ok = false, changed = false, reason = reason })
+      return
+    end
     complete({ ok = true, changed = changed, reason = reason })
   end)
   if not ok_sys then

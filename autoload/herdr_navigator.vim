@@ -900,28 +900,77 @@ function! s:herdr_navigate(ctx) abort
         \ )
 endfunction
 
+function! s:decode_json_object(text) abort
+  if empty(a:text)
+    return {}
+  endif
+  try
+    let l:full = json_decode(a:text)
+    if type(l:full) == v:t_dict
+      return l:full
+    endif
+  catch
+  endtry
+  for l:line in split(a:text, '\r\?\n')
+    let l:trimmed = substitute(l:line, '^\s\+\|\s\+$', '', 'g')
+    if empty(l:trimmed)
+      continue
+    endif
+    try
+      let l:val = json_decode(l:trimmed)
+      if type(l:val) == v:t_dict
+        return l:val
+      endif
+    catch
+    endtry
+  endfor
+  return {}
+endfunction
+
 function! s:parse_desktop_result(text) abort
-  let l:decoded = s:decode_first_json_line(a:text)
+  let l:decoded = s:decode_json_object(a:text)
   if empty(l:decoded)
-    return {'changed': 1, 'reason': ''}
+    return {'ok': 1, 'changed': 1, 'reason': '', 'err': ''}
   endif
   let l:res = s:dict_get_dict(l:decoded, 'result')
+  if s:has_rpc_error(l:decoded)
+    let l:e = l:decoded.error
+    let l:msg = type(l:e) == v:t_string ? l:e : json_encode(l:e)
+    return {'ok': 0, 'changed': 0, 'reason': 'desktop_error', 'err': l:msg}
+  endif
+  if (has_key(l:decoded, 'ok') && l:decoded.ok is# v:false)
+        \ || (has_key(l:res, 'ok') && l:res.ok is# v:false)
+    let l:ereason = get(l:decoded, 'reason', '')
+    if type(l:ereason) != v:t_string || empty(l:ereason)
+      let l:ereason = get(l:res, 'reason', '')
+    endif
+    if type(l:ereason) != v:t_string || empty(l:ereason)
+      let l:ereason = 'desktop_error'
+    endif
+    return {'ok': 0, 'changed': 0, 'reason': l:ereason, 'err': l:ereason}
+  endif
+
+  let l:focus = s:dict_get_dict(l:res, 'focus')
   let l:changed = 1
   if (has_key(l:decoded, 'changed') && l:decoded.changed is# v:false)
         \ || (has_key(l:res, 'changed') && l:res.changed is# v:false)
+        \ || (has_key(l:focus, 'changed') && l:focus.changed is# v:false)
     let l:changed = 0
   endif
   if l:changed
-    return {'changed': 1, 'reason': ''}
+    return {'ok': 1, 'changed': 1, 'reason': '', 'err': ''}
   endif
   let l:reason = get(l:decoded, 'reason', '')
   if type(l:reason) != v:t_string || empty(l:reason)
     let l:reason = get(l:res, 'reason', '')
   endif
   if type(l:reason) != v:t_string || empty(l:reason)
+    let l:reason = get(l:focus, 'reason', '')
+  endif
+  if type(l:reason) != v:t_string || empty(l:reason)
     let l:reason = 'no_neighbor'
   endif
-  return {'changed': 0, 'reason': l:reason}
+  return {'ok': 1, 'changed': 0, 'reason': l:reason, 'err': ''}
 endfunction
 
 function! s:handle_desktop_nav_exit(ctx, out, status) abort
@@ -931,6 +980,11 @@ function! s:handle_desktop_nav_exit(ctx, out, status) abort
     return
   endif
   let l:info = s:parse_desktop_result(join(a:out, "\n"))
+  if !l:info.ok
+    call s:record_error('desktop_pane.go_err', 'herdr-app do pane.go error: ' . l:info.err)
+    call s:finish_nav(a:ctx, 0, l:info.reason)
+    return
+  endif
   call s:finish_nav(a:ctx, l:info.changed, l:info.reason)
 endfunction
 
@@ -953,6 +1007,11 @@ endfunction
 function! s:handle_desktop_action_exit(ctx, subcmd, out, status) abort
   if a:status != 0
     call s:record_error('desktop_' . a:subcmd . '_failed', 'herdr-app do ' . a:subcmd . ' exited with ' . a:status)
+  else
+    let l:info = s:parse_desktop_result(join(a:out, "\n"))
+    if !l:info.ok
+      call s:record_error('desktop_' . a:subcmd . '_err', 'herdr-app do ' . a:subcmd . ' error: ' . l:info.err)
+    endif
   endif
   call s:finish_action(a:ctx)
 endfunction
@@ -1465,11 +1524,18 @@ function! herdr_navigator#config_snippet() abort
   let l:amount_flag = !empty(l:amt_str) ? (' --amount ' . l:amt_str) : ''
   let l:nav_bin_sh = s:shell_quote(s:plugin_root . '/bin/herdr-nav')
   let l:root_sh = s:sanitize_comment(s:shell_quote(s:plugin_root))
+  let l:desktop_note = (!empty($HC_TERMINAL_ID) && empty($HERDR_PANE_ID))
+        \ ? '# Note: Herdr Desktop ($HC_TERMINAL_ID) detected; ~/.config/herdr/config.toml and herdr-nav apply to Herdr TUI only.'
+        \ : ''
   if l:has_custom
-    let l:lines = [
+    let l:lines = []
+    if !empty(l:desktop_note)
+      call add(l:lines, l:desktop_note)
+    endif
+    call extend(l:lines, [
           \ '# Custom keymaps detected: use type = "shell" with --key in ~/.config/herdr/config.toml',
           \ '',
-          \ ]
+          \ ])
     for l:dir in l:dirs
       if has_key(l:resolved, l:dir)
         let l:hk = l:resolved[l:dir]
@@ -1499,12 +1565,16 @@ function! herdr_navigator#config_snippet() abort
     return join(l:lines, "\n")
   endif
 
-  let l:lines = [
+  let l:lines = []
+  if !empty(l:desktop_note)
+    call add(l:lines, l:desktop_note)
+  endif
+  call extend(l:lines, [
         \ '# Option 1 (Recommended): herdr plugin link + plugin_action',
         \ '# Run once:',
         \ '#   herdr plugin link ' . l:root_sh,
         \ '# Then add to ~/.config/herdr/config.toml:',
-        \ ]
+        \ ])
   if l:at_edge ==# 'wrap'
     call add(l:lines, '# (For wrap in non-Vim panes, export HERDR_NAV_AT_EDGE=wrap)')
   endif

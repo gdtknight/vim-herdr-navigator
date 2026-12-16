@@ -582,7 +582,11 @@ vim.fn.writefile({
   "  exit 1",
   "fi",
   'if [ "${MOCK_DESKTOP_NOCHANGE:-0}" = "1" ]; then',
-  '  printf "\\n{\\"changed\\":false}\\n"',
+  '  printf "  \\r\\n{\\n  \\"changed\\": false\\n}\\r\\n"',
+  "  exit 0",
+  "fi",
+  'if [ "${MOCK_DESKTOP_ERR_JSON:-0}" = "1" ]; then',
+  '  printf "{\\"ok\\":false,\\"error\\":\\"window busy\\"}\\n"',
   "  exit 0",
   "fi",
 }, desk_app)
@@ -678,6 +682,33 @@ assert_true(vim.wait(2000, function() return not herdr_desktop.is_in_flight() en
 assert_eq(dk_warns, 1, "Herdr Desktop errors must debounce via notify_once")
 vim.notify = orig_dk_notify
 vim.env.MOCK_DESKTOP_FAIL = nil
+
+-- Exit-0 JSON error ({"ok":false,"error":"window busy"}) must record error and skip save_on_switch
+herdr_desktop.reset_for_test()
+local orig_dk_notify2 = vim.notify
+vim.notify = function() end
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved-on-json-err" })
+vim.env.MOCK_DESKTOP_ERR_JSON = "1"
+init.left()
+assert_true(
+  vim.wait(2000, function() return not herdr_desktop.is_in_flight() end, 20),
+  "exit-0 JSON error must clear in_flight"
+)
+assert_true(
+  (herdr_desktop.get_last_error() or ""):find("window busy", 1, true) ~= nil,
+  "exit-0 JSON error must record error detail"
+)
+assert_eq(vim.fn.readfile(desk_file)[1], "desktop-saved", "exit-0 JSON error must not trigger save_on_switch")
+vim.wait(30)
+vim.env.MOCK_DESKTOP_ERR_JSON = nil
+vim.notify = orig_dk_notify2
+
+-- :HerdrNavigatorConfig inside Herdr Desktop must include Herdr TUI-only note
+local dk_snip = init.config_snippet()
+assert_true(
+  dk_snip:find("Herdr Desktop ($HC_TERMINAL_ID) detected", 1, true) ~= nil,
+  "config_snippet must note Herdr TUI-only scope when inside Herdr Desktop"
+)
 
 -- :checkhealth reports HC_TERMINAL_ID, stale HERDR_APP_BIN_PATH, and does not warn missing TUI CLI in Desktop-only mode
 local dk_health_mod = require("herdr_navigator.health")
