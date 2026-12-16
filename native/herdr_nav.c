@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 #ifndef HERDR_NAV_VERSION
-#define HERDR_NAV_VERSION "0.1.0"
+#define HERDR_NAV_VERSION "0.2.0"
 #endif
 #define MAX_RESP_BYTES 65536
 #define MAX_REQ_BYTES 2048
