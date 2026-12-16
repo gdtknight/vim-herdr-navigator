@@ -9,7 +9,7 @@
 
 - **목적**: `Ctrl+h/j/k/l` 단일 키바인딩으로 Herdr TUI pane과 Neovim/Classic Vim split 간 경계 없이 이동하는 초저지연 하이브리드 플러그인.
 - **지원 범위**: Neovim `>= 0.10`, Classic Vim `8+/9+`, Herdr `>= 0.7.0` (`0.9.5` / Protocol 22 실측 검증), macOS/Linux.
-- **멀티플렉서 우선순위**: 기본 `Herdr TUI ($HERDR_PANE_ID)` → `$TMUX` 공존 폴백 → 순수 `wincmd` (`mux_priority`로 전환). Herdr Desktop(`$HC_TERMINAL_ID`)은 `lua/herdr_navigator/mux/init.lua` 확장 지점만 보존.
+- **멀티플렉서 우선순위**: 기본 `Herdr TUI ($HERDR_PANE_ID)` → `Herdr Desktop ($HC_TERMINAL_ID / herdr-app)` → `$TMUX` 공존 폴백 → 순수 `wincmd` (`mux_priority`로 `tmux_first` 전환 가능).
 - **설계 SSOT**: 아키텍처 결정(ADR-001~006) 및 프로토콜 원문 근거는 아래 위키 참조.
   - 확정 ADR·상세 설계서: `docs/llm-wiki/wiki/syntheses/vim-herdr-navigator-architecture-adr.md`
   - 지식 베이스 색인: `docs/llm-wiki/wiki/index.md`
@@ -34,9 +34,10 @@ vim-herdr-navigator/
 │   ├── navigator.lua               # wincmd, 에지 판별, floating/passthrough/save/terminal 제어
 │   ├── health.lua                  # :checkhealth herdr_navigator
 │   └── mux/
-│       ├── init.lua                # Herdr TUI ↔ $TMUX 라우터
+│       ├── init.lua                # Herdr TUI ↔ Herdr Desktop ↔ $TMUX 라우터
 │       ├── herdr_tui.lua           # Neovim 3단계 백엔드 (vim.uv 소켓 → 라우터 → CLI)
-│       └── tmux.lua                # :TmuxNavigate* 위임 / tmux select-pane 직접 실행
+│       ├── herdr_desktop.lua       # Herdr Desktop ($HC_TERMINAL_ID / herdr-app) 비동기 어댑터
+│       └── tmux.lua                # :TmuxNavigate* 위임 / tmux select-pane·resize-pane·swap-pane 직접 실행
 ├── doc/herdr-navigator.txt         # Vim/Neovim :help 문서
 ├── tests/                          # 외부 플러그인 무의존 자동화 테스트 7종
 └── docs/llm-wiki/                  # 원문 자료(raw/) 및 누적 설계 위키(wiki/)

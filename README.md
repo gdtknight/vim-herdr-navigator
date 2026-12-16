@@ -12,7 +12,7 @@
   - **Herdr → 에디터**: 외부 라이브러리 0개 단일 C99 소켓 라우터(`native/herdr_nav.c`, `cc -O2` 0.3초 빌드) — **~5.8ms** (120Hz 1프레임 `8.3ms` 이내).
   - **자동 폴백**: 컴파일러 미설치 또는 소켓 장애 시 **`jq` 무의존 POSIX `sh` 라우터(`bin/herdr-nav.sh`)** 및 stale-safe `herdr` CLI로 자동 전환.
 - **Neovim 0.10+ & Classic Vim 8+/9+ 하이브리드**: 표준 `plugin/` + `lua/` + `autoload/` 구조로 추가 `dofile` 복사 없이 설치.
-- **`$TMUX` 공존**: Herdr 외부에서 `$TMUX` 감지 시 `:TmuxNavigate*` 위임 또는 `tmux select-pane` 직접 실행 (`mux_priority`로 중첩 실행 우선순위 제어).
+- **`$TMUX`·Herdr Desktop 공존**: Herdr TUI(`$HERDR_PANE_ID`) → Herdr Desktop(`$HC_TERMINAL_ID`, `herdr-app`) → `$TMUX` 순 자동 라우팅 (`mux_priority`로 중첩 실행 우선순위 제어).
 - **실전 UX 보호**:
   - 전 계층 일관 줌 정책 (`preserve` / `disable` / `unzoom`)
   - 안전한 `save_on_switch` (`changed == true` 확인 직후 저장, 무명·특수·읽기전용 버퍼 자동 제외)
@@ -130,7 +130,8 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 | `resize_keymaps` | `{ left = false, down = false, up = false, right = false }` | opt-in 방향별 리사이즈 키바인딩 (내부 split 우선 리사이즈 → 경계/단일 split 시 Herdr `pane.resize`/`tmux resize-pane` 위임) |
 | `swap_keymaps` | `{ left = false, down = false, up = false, right = false }` | opt-in 방향별 스왑 키바인딩 (인접 split 버퍼 스왑 → 경계 시 Herdr `pane.swap`/`tmux swap-pane` 위임) |
 | `resize_amount` | `3` | 에디터 split 및 tmux 리사이즈 단위 셀 수 (`1..500`, `[count]`로 호출별 재정의 가능) |
-| `herdr_resize_amount` | `nil` | Herdr `pane.resize` 비율 override (`0.0001..100`, 미지정 시 Herdr 기본 스텝 사용) |
+| `herdr_resize_amount` | `nil` | Herdr TUI `pane.resize` 비율 override (`0.0001..100`, 미지정 시 Herdr 기본 스텝 사용) |
+| `herdr_desktop_resize_px` | `nil` | Herdr Desktop `herdr-app do pane.resize --px` 픽셀 override (`1..2000`, 미지정 시 기본 40px) |
 | `at_edge` | `"stop"` | 최외곽 경계 동작: `"stop"` \| `"wrap"` (반대편 끝 pane/split으로 순환 이동) |
 | `terminal_mode` | `false` | `true` 시 `:terminal` 모드에서도 이동·리사이즈·스왑 (외곽 경계 시 `startinsert` 자동 복귀) |
 | `save_on_switch` | `"none"` | 외부 pane 전환 성공(`changed == true`) 시 저장: `"none"` \| `"update"` \| `"wall"` |
@@ -139,7 +140,7 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 | `ignore_filetypes` | `{}` | 개입 없이 원키 패스스루할 `filetype` 목록 (예: `{ "TelescopePrompt" }`) |
 | `ignore_buftypes` | `{}` | 개입 없이 원키 패스스루할 `buftype` 목록 (예: `{ "prompt" }`) |
 | `tmux_fallback` | `true` | Herdr 외부에서 `$TMUX` 감지 시 `:TmuxNavigate*` 또는 `tmux select-pane`/`resize-pane`/`swap-pane` 폴백 |
-| `mux_priority` | `"herdr_first"` | `$HERDR_PANE_ID`·`$TMUX` 동시 존재 시 우선순위: `"herdr_first"` \| `"tmux_first"` |
+| `mux_priority` | `"herdr_first"` | Herdr(`$HERDR_PANE_ID`/`$HC_TERMINAL_ID`)·`$TMUX` 동시 존재 시 우선순위: `"herdr_first"` \| `"tmux_first"` |
 | `socket_timeout_ms` | `100` | `vim.uv` 소켓 RPC 타임아웃(ms) |
 | `notify_once` | `true` | 동일 오류 원인당 세션 내 1회만 `vim.notify(WARN)` 출력 |
 
@@ -157,7 +158,8 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 - `g:herdr_navigator_resize_keymaps` (`{}` — 방향별 opt-in)
 - `g:herdr_navigator_swap_keymaps` (`{}` — 방향별 opt-in)
 - `g:herdr_navigator_resize_amount` (`3`)
-- `g:herdr_navigator_herdr_resize_amount` (미설정 시 Herdr 기본값)
+- `g:herdr_navigator_herdr_resize_amount` (미설정 시 Herdr TUI 기본값)
+- `g:herdr_navigator_herdr_desktop_resize_px` (미설정 시 Herdr Desktop 기본 40px)
 - `g:herdr_navigator_at_edge` (`'stop'` \| `'wrap'`)
 - `g:herdr_navigator_terminal_mode` (`0`)
 - `g:herdr_navigator_save_on_switch` (`'none'`, `0`/`1`/`2` 호환)

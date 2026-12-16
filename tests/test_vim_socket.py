@@ -65,7 +65,17 @@ def run_vim_script(
     rtp_root: Path | None = None,
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    for k in ("HERDR_PANE_ID", "HERDR_ACTIVE_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "TMUX"):
+    for k in (
+        "HERDR_PANE_ID",
+        "HERDR_ACTIVE_PANE_ID",
+        "HERDR_SOCKET_PATH",
+        "HERDR_BIN_PATH",
+        "HERDR_NAV_ZOOM_BEHAVIOR",
+        "HERDR_NAV_AT_EDGE",
+        "HC_TERMINAL_ID",
+        "HERDR_APP_BIN_PATH",
+        "TMUX",
+    ):
         env.pop(k, None)
     env.update(extra_env)
     use_root = rtp_root if rtp_root is not None else ROOT
@@ -719,6 +729,64 @@ endwhile
             srv.stop()
 
 
+def test_12_vim_herdr_desktop_adapter() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        mock_dir = Path(td) / "bin"
+        mock_dir.mkdir()
+        log_file = Path(td) / "desktop.log"
+        target_file = Path(td) / "desk_vim.txt"
+        target_file.write_text("orig\n", encoding="utf-8")
+
+        mock_app = mock_dir / "herdr-app"
+        mock_app.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log_file}'\n",
+            encoding="utf-8",
+        )
+        mock_app.chmod(0o755)
+
+        script = f"""
+let g:herdr_navigator_save_on_switch = 'update'
+let g:herdr_navigator_herdr_desktop_resize_px = 64
+edit {target_file}
+call setline(1, 'vim-desktop-saved')
+call herdr_navigator#navigate('right', 1)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call herdr_navigator#resize('down', 3)
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+call herdr_navigator#swap('left')
+let i = 0
+while herdr_navigator#is_in_flight() && i < 150
+  sleep 10m
+  let i += 1
+endwhile
+"""
+        proc = run_vim_script(
+            script,
+            {
+                "HC_TERMINAL_ID": "t99",
+                "HERDR_APP_BIN_PATH": str(mock_dir / "deleted-herdr-app"),
+                "PATH": f"{mock_dir}:{os.environ.get('PATH', '')}",
+            },
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert target_file.read_text(encoding="utf-8").strip() == "vim-desktop-saved"
+        calls = log_file.read_text(encoding="utf-8").strip().splitlines()
+        assert calls == [
+            "do pane.go --direction right",
+            "do pane.resize --direction down --px 64",
+            "do pane.swap --direction left",
+        ], calls
+        print("[PASS] vim-socket: Herdr Desktop (HC_TERMINAL_ID / herdr-app) navigate, resize, swap")
+
+
 def main() -> None:
     if not shutil.which("vim"):
         print("[SKIP] vim not installed")
@@ -743,7 +811,8 @@ def main() -> None:
     test_09_vim_newline_only_cli_output_no_e684()
     test_10_vim_socket_at_edge_wrap()
     test_11_vim_socket_resize_and_swap()
-    print("[OK] All 11 Classic Vim socket integration tests passed.")
+    test_12_vim_herdr_desktop_adapter()
+    print("[OK] All 12 Classic Vim socket integration tests passed.")
 
 
 if __name__ == "__main__":

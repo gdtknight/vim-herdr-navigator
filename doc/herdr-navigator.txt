@@ -113,8 +113,12 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
         (1..500; overridden per call by `[count]`).
 
     herdr_resize_amount         (number|nil, default: nil)
-        Optional float ratio (0.0001..100) passed as `amount` to Herdr
+        Optional float ratio (0.0001..100) passed as `amount` to Herdr TUI
         `pane.resize`. When `nil`, Herdr's native default step is used.
+
+    herdr_desktop_resize_px     (number|nil, default: nil)
+        Optional integer pixels (1..2000) passed as `--px` to Herdr Desktop
+        `herdr-app do pane.resize`. When `nil`, Herdr Desktop uses 40px.
 
     at_edge                     ("stop" | "wrap", default: "stop")
         Behavior when hitting the outermost pane/split edge:
@@ -151,7 +155,8 @@ Neovim Lua options passed to `require("herdr_navigator").setup({...})`:
 
     mux_priority                ("herdr_first" | "tmux_first",
                                  default: "herdr_first")
-        Precedence when both `$HERDR_PANE_ID` and `$TMUX` are set.
+        Precedence when Herdr (`$HERDR_PANE_ID` / `$HC_TERMINAL_ID`) and
+        `$TMUX` are set simultaneously.
 
     socket_timeout_ms           (number, default: 100)
         Unix socket RPC timeout in milliseconds.
@@ -165,7 +170,8 @@ Classic Vim globals (`g:herdr_navigator_*`):
     `g:herdr_navigator_resize_keymaps`       (default: {} opt-in)
     `g:herdr_navigator_swap_keymaps`         (default: {} opt-in)
     `g:herdr_navigator_resize_amount`        (default: 3)
-    `g:herdr_navigator_herdr_resize_amount`  (default: unset)
+    `g:herdr_navigator_herdr_resize_amount`    (default: unset)
+    `g:herdr_navigator_herdr_desktop_resize_px` (default: unset; 1..2000)
     `g:herdr_navigator_at_edge`              (default: 'stop'; 'stop'|'wrap')
     `g:herdr_navigator_terminal_mode`      (default: 0)
     `g:herdr_navigator_save_on_switch`     (default: 'none'; 0/1/2 accepted)
@@ -197,7 +203,8 @@ In Neovim, run: >vim
     :checkhealth herdr_navigator
 <
 Checks Neovim version, `bin/herdr-nav` build status (`c99` vs `sh`),
-`HERDR_PANE_ID` / `HERDR_SOCKET_PATH` live `ping`, stale `HERDR_BIN_PATH`,
+`HERDR_PANE_ID` / `HERDR_SOCKET_PATH` live `ping`, `HC_TERMINAL_ID` /
+`herdr-app` availability, stale `HERDR_BIN_PATH` / `HERDR_APP_BIN_PATH`,
 and the last recorded navigation error.
 
 ==============================================================================

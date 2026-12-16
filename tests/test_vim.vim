@@ -24,6 +24,8 @@ call s:assert(!empty(maparg('<C-l>', 'n')), 'default <C-l> mapping missing')
 
 " 2. Internal split navigation + count
 let $HERDR_PANE_ID = ''
+let $HC_TERMINAL_ID = ''
+let $HERDR_APP_BIN_PATH = ''
 let $TMUX = ''
 vsplit
 vsplit
@@ -46,15 +48,21 @@ call s:assert(herdr_navigator#should_passthrough() == 1, 'prompt buftype should 
 setlocal buftype=
 call s:assert(herdr_navigator#should_passthrough() == 0, 'normal vim buffer should not passthrough')
 
-" 4. mux_priority resolution
+" 4. mux_priority resolution (herdr_tui, herdr_desktop, tmux)
 let $HERDR_PANE_ID = 'w1:p1'
+let $HC_TERMINAL_ID = 't7'
 let $TMUX = '/tmp/tmux-1000/default,1,0'
 let g:herdr_navigator_mux_priority = 'herdr_first'
 call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_tui', 'herdr_first should pick herdr_tui')
+let $HERDR_PANE_ID = ''
+call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_desktop', 'herdr_first should pick herdr_desktop over tmux')
 let g:herdr_navigator_mux_priority = 'tmux_first'
 call s:assert(herdr_navigator#resolve_backend() ==# 'tmux', 'tmux_first should pick tmux')
 let g:herdr_navigator_tmux_fallback = 0
-call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_tui', 'tmux_fallback=0 should skip tmux')
+call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_desktop', 'tmux_fallback=0 should skip tmux and pick herdr_desktop')
+let $HERDR_PANE_ID = 'w1:p1'
+call s:assert(herdr_navigator#resolve_backend() ==# 'herdr_tui', 'herdr_tui should take precedence over herdr_desktop')
+let $HC_TERMINAL_ID = ''
 
 " 5. expr_map direction whitelist & config_snippet parity
 call s:assert(herdr_navigator#expr_map("left');echo 1;'", "\<C-h>", 0) ==# "\<C-h>", 'invalid dir must not inject into expr_map')

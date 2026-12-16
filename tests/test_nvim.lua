@@ -6,6 +6,7 @@ vim.opt.runtimepath:prepend(root)
 
 local config = require("herdr_navigator.config")
 local herdr_tui = require("herdr_navigator.mux.herdr_tui")
+local herdr_desktop = require("herdr_navigator.mux.herdr_desktop")
 local mux = require("herdr_navigator.mux")
 local navigator = require("herdr_navigator.navigator")
 local init = require("herdr_navigator")
@@ -39,6 +40,8 @@ local function clear_env()
   vim.env.HERDR_NAV_PASSTHROUGH_RE = nil
   vim.env.HERDR_NAV_ZOOM_BEHAVIOR = nil
   vim.env.HERDR_NAV_AT_EDGE = nil
+  vim.env.HC_TERMINAL_ID = nil
+  vim.env.HERDR_APP_BIN_PATH = nil
   vim.env.TMUX = nil
 end
 
@@ -46,8 +49,14 @@ local function reset_state()
   clear_env()
   config.reset_for_test()
   herdr_tui.reset_for_test()
+  herdr_desktop.reset_for_test()
   vim.g.herdr_navigator_no_mappings = nil
   vim.g.herdr_navigator_keymaps = nil
+  vim.g.herdr_navigator_resize_keymaps = nil
+  vim.g.herdr_navigator_swap_keymaps = nil
+  vim.g.herdr_navigator_resize_amount = nil
+  vim.g.herdr_navigator_herdr_resize_amount = nil
+  vim.g.herdr_navigator_herdr_desktop_resize_px = nil
   vim.g.herdr_navigator_at_edge = nil
   vim.g.herdr_navigator_save_on_switch = nil
   vim.g.herdr_navigator_zoom_behavior = nil
@@ -176,17 +185,22 @@ assert_eq(vim.fn.maparg("<C-h>", "n"), "<Nop>", "VimEnter must not clobber exist
 assert_true(vim.fn.maparg("<C-l>", "n") ~= "", "VimEnter should map unmapped <C-l>")
 pass("VimEnter registers only unmapped keys without clobbering user mappings")
 
--- 5. mux_priority (herdr_first vs tmux_first)
+-- 5. mux_priority (herdr_first vs tmux_first, including Herdr Desktop HC_TERMINAL_ID)
 reset_state()
 vim.env.HERDR_PANE_ID = "w1:p1"
+vim.env.HC_TERMINAL_ID = "t7"
 vim.env.TMUX = "/tmp/tmux-1000/default,123,0"
 local cfg_hf = config.apply({ no_mappings = true, mux_priority = "herdr_first" })
 local name_hf = mux.resolve_backend(cfg_hf)
-assert_eq(name_hf, "herdr_tui", "herdr_first should pick herdr_tui")
+assert_eq(name_hf, "herdr_tui", "herdr_first should pick herdr_tui over herdr_desktop and tmux")
+vim.env.HERDR_PANE_ID = nil
+assert_eq(mux.resolve_backend(cfg_hf), "herdr_desktop", "herdr_first should pick herdr_desktop over tmux")
 local cfg_tf = config.apply({ no_mappings = true, mux_priority = "tmux_first" })
 local name_tf = mux.resolve_backend(cfg_tf)
 assert_eq(name_tf, "tmux", "tmux_first should pick tmux")
-pass("mux_priority resolves herdr_first and tmux_first accurately")
+vim.env.TMUX = nil
+assert_eq(mux.resolve_backend(cfg_tf), "herdr_desktop", "tmux_first without TMUX should pick herdr_desktop")
+pass("mux_priority resolves herdr_tui, herdr_desktop, and tmux accurately")
 
 -- 6. plugin_root & config_snippet accuracy (regression for :p:h:h:h)
 reset_state()
@@ -1005,6 +1019,103 @@ else
   vim.env.PATH = orig_path_rs
   vim.fn.delete(mock_dir, "rf")
   pass("Tier 2 resize/swap fallback and tmux resize/swap")
+
+  -- 7m. Herdr Desktop (HC_TERMINAL_ID / herdr-app) navigate, resize (--px), swap, stale bin, errors, health
+  reset_state()
+  local desk_dir = vim.fn.tempname()
+  vim.fn.mkdir(desk_dir, "p")
+  local desk_log = desk_dir .. "/desktop.log"
+  local desk_app = desk_dir .. "/herdr-app"
+  vim.fn.writefile({
+    "#!/bin/sh",
+    'printf "%s\\n" "$*" >> "' .. desk_log .. '"',
+    'if [ "${MOCK_DESKTOP_FAIL:-0}" = "1" ]; then',
+    '  printf "no Herdr window\\n" >&2',
+    "  exit 1",
+    "fi",
+  }, desk_app)
+  vim.fn.setfperm(desk_app, "rwxr-xr-x")
+
+  local desk_file = desk_dir .. "/desk.txt"
+  vim.fn.writefile({ "before" }, desk_file)
+  vim.cmd("edit " .. vim.fn.fnameescape(desk_file))
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "desktop-saved" })
+
+  local orig_path_dk = vim.env.PATH
+  vim.env.PATH = desk_dir .. ":" .. (orig_path_dk or "")
+  vim.env.HC_TERMINAL_ID = "t42"
+  -- Stale HERDR_APP_BIN_PATH must safely fall back to PATH herdr-app
+  vim.env.HERDR_APP_BIN_PATH = desk_dir .. "/deleted-herdr-app"
+  vim.g.herdr_navigator_herdr_desktop_resize_px = 64.9
+  local dk_cfg = config.get()
+  assert_eq(dk_cfg.herdr_desktop_resize_px, 64, "herdr_desktop_resize_px must floor valid float")
+  vim.g.herdr_navigator_herdr_desktop_resize_px = nil
+
+  init.setup({ no_mappings = true, save_on_switch = "update", herdr_desktop_resize_px = 64 })
+  init.right()
+  assert_true(
+    vim.wait(2000, function()
+      return not herdr_desktop.is_in_flight() and not vim.bo.modified
+    end, 20),
+    "Herdr Desktop navigate must invoke herdr-app do pane.go and trigger save_on_switch"
+  )
+  assert_eq(vim.fn.readfile(desk_file)[1], "desktop-saved")
+
+  init.resize_down()
+  assert_true(
+    vim.wait(2000, function()
+      return not herdr_desktop.is_in_flight() and #vim.fn.readfile(desk_log) >= 2
+    end, 20),
+    "Herdr Desktop resize must invoke herdr-app do pane.resize --px"
+  )
+  init.swap_left()
+  assert_true(
+    vim.wait(2000, function()
+      return not herdr_desktop.is_in_flight() and #vim.fn.readfile(desk_log) >= 3
+    end, 20),
+    "Herdr Desktop swap must invoke herdr-app do pane.swap"
+  )
+  local dk_lines = vim.fn.readfile(desk_log)
+  assert_eq(dk_lines[1], "do pane.go --direction right")
+  assert_eq(dk_lines[2], "do pane.resize --direction down --px 64")
+  assert_eq(dk_lines[3], "do pane.swap --direction left")
+
+  -- Error path: non-zero exit records last_error, debounces notify_once, clears in_flight
+  local dk_warns = 0
+  local orig_dk_notify = vim.notify
+  vim.notify = function() dk_warns = dk_warns + 1 end
+  vim.env.MOCK_DESKTOP_FAIL = "1"
+  init.left()
+  assert_true(
+    vim.wait(2000, function() return not herdr_desktop.is_in_flight() and herdr_desktop.get_last_error() ~= nil end, 20),
+    "Herdr Desktop error must record last_error and clear in_flight"
+  )
+  init.left()
+  assert_true(vim.wait(2000, function() return not herdr_desktop.is_in_flight() end, 20))
+  assert_eq(dk_warns, 1, "Herdr Desktop errors must debounce via notify_once")
+  vim.notify = orig_dk_notify
+  vim.env.MOCK_DESKTOP_FAIL = nil
+
+  -- :checkhealth reports HC_TERMINAL_ID and stale HERDR_APP_BIN_PATH safely
+  local dk_health_mod = require("herdr_navigator.health")
+  local orig_dk_health = vim.health
+  local dk_health_msgs = {}
+  vim.health = {
+    start = function() end,
+    ok = function(m) dk_health_msgs[#dk_health_msgs + 1] = "ok:" .. tostring(m) end,
+    info = function(m) dk_health_msgs[#dk_health_msgs + 1] = "info:" .. tostring(m) end,
+    warn = function(m) dk_health_msgs[#dk_health_msgs + 1] = "warn:" .. tostring(m) end,
+    error = function(m) dk_health_msgs[#dk_health_msgs + 1] = "error:" .. tostring(m) end,
+  }
+  dk_health_mod.check()
+  vim.health = orig_dk_health
+  local dk_health_joined = table.concat(dk_health_msgs, "\n")
+  assert_true(dk_health_joined:find("Herdr Desktop terminal: t42", 1, true) ~= nil, "health must report HC_TERMINAL_ID")
+  assert_true(dk_health_joined:find("HERDR_APP_BIN_PATH is stale", 1, true) ~= nil, "health must warn stale HERDR_APP_BIN_PATH")
+
+  vim.env.PATH = orig_path_dk
+  vim.fn.delete(desk_dir, "rf")
+  pass("Herdr Desktop (HC_TERMINAL_ID / herdr-app) navigate, resize, swap, and health")
 end
 
 print(string.format("[OK] All %d Neovim headless tests passed.", passed))
