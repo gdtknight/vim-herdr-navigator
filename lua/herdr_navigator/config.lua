@@ -38,6 +38,7 @@ M.DEFAULTS = {
   },
   resize_amount = 3,
   herdr_resize_amount = nil,
+  herdr_desktop_resize_px = nil,
   at_edge = "stop",
   save_on_switch = "none",
   zoom_behavior = "preserve",
@@ -96,6 +97,9 @@ local function read_globals()
   if vim.g.herdr_navigator_herdr_resize_amount ~= nil then
     g.herdr_resize_amount = vim.g.herdr_navigator_herdr_resize_amount
   end
+  if vim.g.herdr_navigator_herdr_desktop_resize_px ~= nil then
+    g.herdr_desktop_resize_px = vim.g.herdr_navigator_herdr_desktop_resize_px
+  end
   if vim.g.herdr_navigator_at_edge ~= nil then
     g.at_edge = vim.g.herdr_navigator_at_edge
   end
@@ -142,6 +146,10 @@ local function is_valid_herdr_resize_amount(v)
   return type(v) == "number" and v == v and v >= 0.0001 and v <= 100
 end
 
+local function is_valid_desktop_resize_px(v)
+  return type(v) == "number" and v == v and v >= 1 and v <= 2000
+end
+
 local function validate_keymaps(raw, defaults, opt_name)
   if raw == nil or raw == false then
     return vim.deepcopy(defaults)
@@ -186,6 +194,14 @@ local function validate(cfg)
   if cfg.herdr_resize_amount ~= nil and not is_valid_herdr_resize_amount(cfg.herdr_resize_amount) then
     warn_once("herdr_resize_amount", "invalid herdr_resize_amount; ignoring override")
     cfg.herdr_resize_amount = nil
+  end
+  if cfg.herdr_desktop_resize_px ~= nil then
+    if not is_valid_desktop_resize_px(cfg.herdr_desktop_resize_px) then
+      warn_once("herdr_desktop_resize_px", "invalid herdr_desktop_resize_px; ignoring override")
+      cfg.herdr_desktop_resize_px = nil
+    else
+      cfg.herdr_desktop_resize_px = math.floor(cfg.herdr_desktop_resize_px)
+    end
   end
   if not VALID_AT_EDGE[cfg.at_edge] then
     warn_once("at_edge", "invalid at_edge; defaulting to 'stop'")

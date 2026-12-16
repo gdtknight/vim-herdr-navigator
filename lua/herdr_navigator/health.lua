@@ -1,5 +1,6 @@
 local config = require("herdr_navigator.config")
 local herdr_tui = require("herdr_navigator.mux.herdr_tui")
+local herdr_desktop = require("herdr_navigator.mux.herdr_desktop")
 
 local M = {}
 
@@ -41,16 +42,20 @@ function M.check()
 
   local pane_id = vim.env.HERDR_PANE_ID
   local sock_path = vim.env.HERDR_SOCKET_PATH
+  local hc_term_id = vim.env.HC_TERMINAL_ID
   local has_pane = pane_id ~= nil and pane_id ~= ""
   local has_sock = sock_path ~= nil and sock_path ~= ""
+  local has_desktop = hc_term_id ~= nil and hc_term_id ~= ""
 
   if has_pane then
-    health.ok("Running inside Herdr pane: " .. pane_id)
+    health.ok("Running inside Herdr TUI pane: " .. pane_id)
     if not has_sock then
       health.info("HERDR_SOCKET_PATH not set (using Tier 2/3 router or CLI fallback)")
     end
+  elseif has_desktop then
+    health.ok("Running inside Herdr Desktop terminal: " .. hc_term_id)
   else
-    health.info("HERDR_PANE_ID not set (outside Herdr; tmux fallback / plain wincmd active)")
+    health.info("HERDR_PANE_ID / HC_TERMINAL_ID not set (outside Herdr; tmux fallback / plain wincmd active)")
     if has_sock then
       health.info("HERDR_SOCKET_PATH is set without HERDR_PANE_ID (Herdr pane routing inactive)")
     end
@@ -95,7 +100,19 @@ function M.check()
     health.warn("herdr CLI not found on PATH")
   end
 
-  local last_err = herdr_tui.get_last_error()
+  local env_app_bin = vim.env.HERDR_APP_BIN_PATH
+  local resolved_app_bin = herdr_desktop.resolve_app_bin()
+  if env_app_bin and env_app_bin ~= "" and vim.fn.executable(env_app_bin) ~= 1 then
+    health.warn(
+      "HERDR_APP_BIN_PATH is stale (" .. env_app_bin .. "); falling back to " .. tostring(resolved_app_bin or "none")
+    )
+  elseif resolved_app_bin then
+    health.ok("herdr-app CLI available: " .. resolved_app_bin)
+  elseif has_desktop then
+    health.warn("HC_TERMINAL_ID is set but herdr-app CLI was not found on PATH")
+  end
+
+  local last_err = herdr_tui.get_last_error() or herdr_desktop.get_last_error()
   if last_err then
     health.warn("Last recorded navigation error: " .. last_err)
   else
