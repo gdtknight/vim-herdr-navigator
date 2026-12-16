@@ -56,25 +56,31 @@ function M.resolve_app_bin()
   return nil
 end
 
-local function parse_desktop_changed(stdout)
+local function parse_desktop_result(stdout)
   if type(stdout) ~= "string" or stdout == "" then
-    return true
+    return true, nil
   end
-  local first_line = stdout:match("^([^\n]+)")
+  local first_line = stdout:match("([^\r\n]+)")
   if not first_line then
-    return true
+    return true, nil
   end
   local ok, decoded = pcall(vim.json.decode, first_line)
   if not ok or type(decoded) ~= "table" then
-    return true
+    return true, nil
   end
-  if decoded.changed == false then
-    return false
+  local res = type(decoded.result) == "table" and decoded.result or nil
+  local changed = true
+  if decoded.changed == false or (res and res.changed == false) then
+    changed = false
   end
-  if type(decoded.result) == "table" and decoded.result.changed == false then
-    return false
+  if changed then
+    return true, nil
   end
-  return true
+  local reason = type(decoded.reason) == "string" and decoded.reason or nil
+  if not reason and res and type(res.reason) == "string" then
+    reason = res.reason
+  end
+  return false, reason or "no_neighbor"
 end
 
 local function resolve_px(raw_px)
@@ -132,7 +138,8 @@ local function run_app_do(subcmd, args, cfg, on_done)
       complete({ ok = false, changed = false, reason = "cli_error" })
       return
     end
-    complete({ ok = true, changed = parse_desktop_changed(res.stdout) })
+    local changed, reason = parse_desktop_result(res.stdout)
+    complete({ ok = true, changed = changed, reason = reason })
   end)
   if not ok_sys then
     record_error(cfg, "desktop_spawn_failed", "herdr-app CLI spawn failed: " .. tostring(sys_err))

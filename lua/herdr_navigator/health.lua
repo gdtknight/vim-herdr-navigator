@@ -49,6 +49,9 @@ function M.check()
 
   if has_pane then
     health.ok("Running inside Herdr TUI pane: " .. pane_id)
+    if has_desktop then
+      health.info("HC_TERMINAL_ID also set (" .. hc_term_id .. "); Herdr TUI takes precedence")
+    end
     if not has_sock then
       health.info("HERDR_SOCKET_PATH not set (using Tier 2/3 router or CLI fallback)")
     end
@@ -96,6 +99,8 @@ function M.check()
     health.warn("HERDR_BIN_PATH is stale (" .. env_bin .. "); falling back to " .. tostring(resolved_bin or "none"))
   elseif resolved_bin then
     health.ok("herdr CLI available: " .. resolved_bin)
+  elseif has_desktop and not has_pane then
+    health.info("herdr TUI CLI not found on PATH (unused in Herdr Desktop mode)")
   else
     health.warn("herdr CLI not found on PATH")
   end
@@ -108,14 +113,21 @@ function M.check()
     )
   elseif resolved_app_bin then
     health.ok("herdr-app CLI available: " .. resolved_app_bin)
-  elseif has_desktop then
+  elseif has_desktop and not has_pane then
     health.warn("HC_TERMINAL_ID is set but herdr-app CLI was not found on PATH")
+  elseif has_desktop then
+    health.info("herdr-app CLI not found on PATH (inactive while Herdr TUI takes precedence)")
   end
 
-  local last_err = herdr_tui.get_last_error() or herdr_desktop.get_last_error()
-  if last_err then
-    health.warn("Last recorded navigation error: " .. last_err)
-  else
+  local tui_err = herdr_tui.get_last_error()
+  local desktop_err = herdr_desktop.get_last_error()
+  if tui_err then
+    health.warn("Last recorded Herdr TUI error: " .. tui_err)
+  end
+  if desktop_err then
+    health.warn("Last recorded Herdr Desktop error: " .. desktop_err)
+  end
+  if not tui_err and not desktop_err then
     health.ok("No runtime navigation errors recorded in this session")
   end
 end

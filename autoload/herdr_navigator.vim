@@ -150,11 +150,8 @@ function! s:opt_herdr_desktop_resize_px() abort
   if type(l:v) == v:t_number && l:v >= 1 && l:v <= 2000
     return l:v
   endif
-  if type(l:v) == v:t_float
-    let l:f = str2float(string(l:v))
-    if l:f >= 1.0 && l:f <= 2000.0
-      return float2nr(floor(l:f))
-    endif
+  if type(l:v) == v:t_float && l:v >= 1.0 && l:v <= 2000.0
+    return float2nr(floor(l:v))
   endif
   return 0
 endfunction
@@ -672,11 +669,30 @@ function! s:handle_cli_exit(herdr_bin, ctx, out, status) abort
   call s:finish_nav(a:ctx, l:info.changed, l:info.reason)
 endfunction
 
+function! s:cancel_job_timer(st) abort
+  if a:st.timer != -1
+    let l:tid = a:st.timer
+    let a:st.timer = -1
+    silent! call timer_stop(l:tid)
+  endif
+endfunction
+
 function! s:maybe_finish_job(st, on_done) abort
   if !a:st.done && a:st.exited && a:st.closed
     let a:st.done = 1
+    call s:cancel_job_timer(a:st)
     call a:on_done(a:st.out, a:st.status)
   endif
+endfunction
+
+function! s:handle_job_timeout(st, job, on_done) abort
+  let a:st.timer = -1
+  if a:st.done
+    return
+  endif
+  let a:st.done = 1
+  silent! call job_stop(a:job)
+  call a:on_done(a:st.out, 1)
 endfunction
 
 function! s:on_job_close(st, on_done) abort
@@ -692,7 +708,7 @@ endfunction
 
 function! s:run_cli_cmd(cmd, on_done) abort
   if has('job')
-    let l:st = {'out': [], 'closed': 0, 'exited': 0, 'status': 0, 'done': 0}
+    let l:st = {'out': [], 'closed': 0, 'exited': 0, 'status': 0, 'done': 0, 'timer': -1}
     let l:job = job_start(a:cmd, {
           \ 'out_cb': {ch, msg -> add(l:st.out, msg)},
           \ 'close_cb': {ch -> s:on_job_close(l:st, a:on_done)},
@@ -701,6 +717,10 @@ function! s:run_cli_cmd(cmd, on_done) abort
     if job_status(l:job) ==# 'fail' && !l:st.done
       let l:st.done = 1
       call a:on_done([], 1)
+      return
+    endif
+    if has('timers') && !l:st.done
+      let l:st.timer = timer_start(3000, {tid -> s:handle_job_timeout(l:st, l:job, a:on_done)})
     endif
   else
     let l:res = system(join(map(copy(a:cmd), 'shellescape(v:val)'), ' '))
@@ -880,19 +900,28 @@ function! s:herdr_navigate(ctx) abort
         \ )
 endfunction
 
-function! s:parse_desktop_changed(text) abort
+function! s:parse_desktop_result(text) abort
   let l:decoded = s:decode_first_json_line(a:text)
   if empty(l:decoded)
-    return 1
-  endif
-  if has_key(l:decoded, 'changed') && l:decoded.changed is# v:false
-    return 0
+    return {'changed': 1, 'reason': ''}
   endif
   let l:res = s:dict_get_dict(l:decoded, 'result')
-  if has_key(l:res, 'changed') && l:res.changed is# v:false
-    return 0
+  let l:changed = 1
+  if (has_key(l:decoded, 'changed') && l:decoded.changed is# v:false)
+        \ || (has_key(l:res, 'changed') && l:res.changed is# v:false)
+    let l:changed = 0
   endif
-  return 1
+  if l:changed
+    return {'changed': 1, 'reason': ''}
+  endif
+  let l:reason = get(l:decoded, 'reason', '')
+  if type(l:reason) != v:t_string || empty(l:reason)
+    let l:reason = get(l:res, 'reason', '')
+  endif
+  if type(l:reason) != v:t_string || empty(l:reason)
+    let l:reason = 'no_neighbor'
+  endif
+  return {'changed': 0, 'reason': l:reason}
 endfunction
 
 function! s:handle_desktop_nav_exit(ctx, out, status) abort
@@ -901,8 +930,8 @@ function! s:handle_desktop_nav_exit(ctx, out, status) abort
     call s:finish_nav(a:ctx, 0)
     return
   endif
-  let l:changed = s:parse_desktop_changed(join(a:out, "\n"))
-  call s:finish_nav(a:ctx, l:changed, '')
+  let l:info = s:parse_desktop_result(join(a:out, "\n"))
+  call s:finish_nav(a:ctx, l:info.changed, l:info.reason)
 endfunction
 
 function! s:herdr_desktop_navigate(ctx) abort
