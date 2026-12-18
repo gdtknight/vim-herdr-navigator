@@ -100,3 +100,9 @@
 - P1-2 (#23 / PR #24): `pane.resize` & `pane.swap` 전 계층 구현 (`herdr-plugin.toml` 12종 액션, `bufhidden`/`winfixbuf`/`cmdwin`/`BufWinLeave` 보호, 정확 10진 `--amount` 문법, 3라운드 독립 리뷰 수렴)
 - P1-3 (#25 / PR #26): Herdr Desktop (`$HC_TERMINAL_ID` / `herdr-app 0.1.21` 실측 명령 `pane.go`, `pane.resize --px`, `pane.swap`) 비동기 어댑터(Neovim + Classic Vim) 및 `:checkhealth` 진단 구현
 - `vim-herdr-navigator-architecture-adr.md`, `overview.md` Phase 2 상태 동기화
+
+
+## [2026-12-18] update | Herdr Desktop 양방향 패리티 번들 모드 및 자동 설치 스크립트 추가 (#29)
+- 번들 모드 추가: `herdr-desktop/mods/vim-nav/` (양방향 `Ctrl+h/j/k/l`·커스텀 키·리사이즈/스왑·패스스루 라우팅) 및 `herdr-desktop/mods/tmux-prefix/` (`Ctrl+a` prefix 분할·줌·리사이즈·연속 리사이즈 모드·탭 HUD)
+- 자동 설치/제거 스크립트 `bin/herdr-desktop-setup.sh` 및 `Makefile` 타깃(`install-desktop`, `install-desktop-prefix`, `uninstall-desktop`) 추가 (`--dry-run`, `--with-prefix`, `--uninstall`, `keys.json` 백업, shipped 레이아웃 보호, 멱등성)
+- `:HerdrNavigatorConfig`, `README.md`, `doc/herdr-navigator.txt`, `AGENTS.md` 및 `tests/test_desktop_setup.sh` 동기화

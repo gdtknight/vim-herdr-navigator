@@ -280,10 +280,15 @@ function M.config_snippet()
   local nav_bin_sh = shell_quote(root .. "/bin/herdr-nav")
   local root_sh = sanitize_comment(shell_quote(root))
   local amount_flag = format_herdr_amount_flag(cfg.herdr_resize_amount)
+  local desktop_setup_sh = sanitize_comment(shell_quote(root .. "/bin/herdr-desktop-setup.sh"))
   local in_desktop_only = (vim.env.HC_TERMINAL_ID ~= nil and vim.env.HC_TERMINAL_ID ~= "")
     and (vim.env.HERDR_PANE_ID == nil or vim.env.HERDR_PANE_ID == "")
   local desktop_note = in_desktop_only
-      and "# Note: Herdr Desktop ($HC_TERMINAL_ID) detected; ~/.config/herdr/config.toml and herdr-nav apply to Herdr TUI only."
+      and table.concat({
+        "# Note: Herdr Desktop ($HC_TERMINAL_ID) detected; ~/.config/herdr/config.toml and herdr-nav apply to Herdr TUI only.",
+        "# For bidirectional Herdr Desktop navigation (add --with-prefix for TUI Ctrl+a split/tab parity), run:",
+        "#   sh " .. desktop_setup_sh .. " [--with-prefix]",
+      }, "\n")
     or nil
   if has_custom_keys then
     local lines = {}

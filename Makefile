@@ -7,8 +7,9 @@ REQUIRE_SHELLCHECK ?= 0
 TARGET := bin/herdr-nav
 SRC_C := native/herdr_nav.c
 FALLBACK_SH := bin/herdr-nav.sh
+DESKTOP_SETUP_SH := bin/herdr-desktop-setup.sh
 
-.PHONY: all build build-sh lint check-version test test-asan test-sh-mode test-e2e clean
+.PHONY: all build build-sh lint check-version test test-asan test-sh-mode test-e2e install-desktop install-desktop-prefix uninstall-desktop clean
 
 all: build
 
@@ -31,9 +32,10 @@ build-sh:
 
 lint:
 	@sh -n "$(FALLBACK_SH)"
+	@sh -n "$(DESKTOP_SETUP_SH)"
 	@for f in tests/*.sh; do [ -f "$$f" ] || continue; sh -n "$$f"; done
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck "$(FALLBACK_SH)" tests/*.sh; \
+		shellcheck "$(FALLBACK_SH)" "$(DESKTOP_SETUP_SH)" tests/*.sh; \
 	elif [ "$(REQUIRE_SHELLCHECK)" = "1" ]; then \
 		echo "[lint] ERROR: shellcheck is required (REQUIRE_SHELLCHECK=1) but not installed" >&2; \
 		exit 1; \
@@ -62,6 +64,7 @@ test: build
 	@sh tests/test_scaffold.sh
 	@if [ -f tests/test_c_router.py ]; then python3 tests/test_c_router.py; fi
 	@if [ -f tests/test_sh_fallback.sh ]; then sh tests/test_sh_fallback.sh; fi
+	@if [ -f tests/test_desktop_setup.sh ]; then sh tests/test_desktop_setup.sh; fi
 	@if [ -f tests/test_nvim.lua ] && command -v nvim >/dev/null 2>&1; then \
 		nvim --headless -u NONE -l tests/test_nvim.lua; \
 	fi
@@ -97,6 +100,15 @@ test-sh-mode: build-sh
 
 test-e2e: build
 	@python3 tests/test_e2e_herdr.py
+
+install-desktop:
+	@sh "$(DESKTOP_SETUP_SH)"
+
+install-desktop-prefix:
+	@sh "$(DESKTOP_SETUP_SH)" --with-prefix
+
+uninstall-desktop:
+	@sh "$(DESKTOP_SETUP_SH)" --uninstall --with-prefix
 
 clean:
 	@rm -rf "$(TARGET)" "$(TARGET).dSYM" *.o

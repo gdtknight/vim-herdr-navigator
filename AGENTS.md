@@ -25,7 +25,11 @@ vim-herdr-navigator/
 ├── native/herdr_nav.c              # 외부 의존성 0 단일 C99 Unix Socket 라우터
 ├── bin/
 │   ├── herdr-nav.sh                # jq 무의존 POSIX sh + awk 폴백 라우터
+│   ├── herdr-desktop-setup.sh      # Herdr Desktop 모드·레이아웃·keys.json 자동 설치/제거
 │   └── herdr-nav                   # (.gitignore) make 빌드 산출물 (커밋 금지)
+├── herdr-desktop/mods/
+│   ├── vim-nav/                    # Herdr Desktop 양방향 Ctrl+h/j/k/l 스마트 라우터 모드
+│   └── tmux-prefix/                # Herdr Desktop 선택적 Ctrl+a prefix 분할·줌·리사이즈·탭 HUD 모드
 ├── plugin/herdr_navigator.vim      # 공용 진입점 (has('nvim-0.10') 분기, 커맨드 등록)
 ├── autoload/herdr_navigator.vim    # Classic Vim 8+/9+ 3단계 백엔드
 ├── lua/herdr_navigator/
@@ -96,6 +100,9 @@ vim-herdr-navigator/
 | `make test-asan` | `-fsanitize=address,undefined` 빌드 후 C99 라우터 테스트 실행 및 기본 빌드 복원 |
 | `make test-sh-mode` | `make build-sh` 강제 폴백 모드에서 전체 에디터·`sh` 테스트 실행 및 기본 빌드 복원 |
 | `make test-e2e` | 격리 임시 `HOME`/소켓 기반 실제 `herdr` + `nvim` E2E 검증 (`herdr` 설치 환경) |
+| `make install-desktop` | Herdr Desktop용 `vim-nav` 양방향 라우터 모드 + 개인 레이아웃 복제 + `keys.json` 설치 |
+| `make install-desktop-prefix` | `vim-nav` + `tmux-prefix`(`Ctrl+a` TUI 호환 분할·줌·리사이즈·탭) 함께 설치 |
+| `make uninstall-desktop` | Herdr Desktop 설치 모드·레이아웃 블록·추가 키바인딩 안전 제거 |
 | `make clean` | `bin/herdr-nav` 등 빌드 산출물 삭제 |
 
 - **CI (`.github/workflows/ci.yml`)**: `ubuntu-latest`(Neovim `stable`, `v0.10.0`)·`macos-latest`(Neovim `stable`) 매트릭스 + `REQUIRE_SHELLCHECK=1` + `make test-sh-mode`, 별도 `asan-ubsan` Job 및 `lua-lint` Job 수행.
