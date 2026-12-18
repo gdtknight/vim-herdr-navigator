@@ -154,7 +154,15 @@ assert '["lazygit", "k9s"]' in cfg
 PY
 pass "--with-prefix, custom keys, --resize-px, and --passthrough applied accurately"
 
-# 5. --uninstall removes managed mods, layout block, and keys while keeping user bindings
+# 5. If herdr-app is installed locally, verify installed copies in TMP_HOME with `herdr-app check`
+#    (never run `herdr-app check` directly on $REPO_ROOT/herdr-desktop/mods/ because it writes gpui-kit.d.ts/jsconfig.json)
+if command -v herdr-app >/dev/null 2>&1; then
+  HERDR_APP_HOME="$TMP_HOME" herdr-app check "$TMP_HOME/mods/vim-nav" >/dev/null
+  HERDR_APP_HOME="$TMP_HOME" herdr-app check "$TMP_HOME/mods/tmux-prefix" >/dev/null
+  pass "herdr-app check passed for installed vim-nav and tmux-prefix copies"
+fi
+
+# 6. --uninstall removes managed mods, layout block, and keys while keeping user bindings
 sh "$SETUP_SH" --home "$TMP_HOME" --layout custom-nav --with-prefix --uninstall --no-switch >/dev/null
 [ ! -d "$TMP_HOME/mods/vim-nav" ] || fail "vim-nav not removed on uninstall"
 [ ! -d "$TMP_HOME/mods/tmux-prefix" ] || fail "tmux-prefix not removed on uninstall"
@@ -176,12 +184,5 @@ for k in ("ctrl-alt-h", "ctrl-alt-l", "ctrl-alt-x"):
     assert k not in keys["global"], f"{k} leaked after uninstall"
 PY
 pass "--uninstall cleanly removes mods, layout block, and managed keys while preserving user keys"
-
-# 6. If herdr-app is installed locally, verify bundled mods with `herdr-app check`
-if command -v herdr-app >/dev/null 2>&1; then
-  herdr-app check "$REPO_ROOT/herdr-desktop/mods/vim-nav" >/dev/null
-  herdr-app check "$REPO_ROOT/herdr-desktop/mods/tmux-prefix" >/dev/null
-  pass "herdr-app check passed for bundled vim-nav and tmux-prefix mods"
-fi
 
 printf '[OK] All Herdr Desktop setup tests passed.\n'

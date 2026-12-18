@@ -2,10 +2,18 @@
 !/Makefile
 !/bin/
 !/bin/herdr-nav.sh
+!/bin/herdr-desktop-setup.sh
 /bin/herdr-nav
 *.o
 *.out
 *.dSYM/
+
+# Herdr Desktop mods (override global *-prefix/ rules; ignore herdr-app check generated files)
+!/herdr-desktop/mods/tmux-prefix/
+!/herdr-desktop/mods/tmux-prefix/main.js
+!/herdr-desktop/mods/tmux-prefix/mod.json
+/herdr-desktop/mods/*/*.d.ts
+/herdr-desktop/mods/*/jsconfig.json
 
 # OS & editor junk
 .DS_Store
