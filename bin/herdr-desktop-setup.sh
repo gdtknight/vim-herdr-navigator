@@ -504,10 +504,10 @@ fi
 
 if [ "$NO_SWITCH" -eq 0 ] && [ -n "$HERDR_APP_BIN" ] && [ -S "$APP_HOME/herdr-app.sock" ]; then
   if [ "$UNINSTALL" -eq 1 ]; then
-    HERDR_APP_HOME="$APP_HOME" "$HERDR_APP_BIN" do layout.switch --name "$SOURCE_LAYOUT" >/dev/null 2>&1 || true
+    HERDR_APP_HOME="$APP_HOME" "$HERDR_APP_BIN" "do" layout.switch --name "$SOURCE_LAYOUT" >/dev/null 2>&1 || true
     printf '[herdr-desktop-setup] Switched Herdr Desktop layout back to "%s".\n' "$SOURCE_LAYOUT"
   else
-    HERDR_APP_HOME="$APP_HOME" "$HERDR_APP_BIN" do layout.switch --name "$LAYOUT_NAME" >/dev/null 2>&1 || true
+    HERDR_APP_HOME="$APP_HOME" "$HERDR_APP_BIN" "do" layout.switch --name "$LAYOUT_NAME" >/dev/null 2>&1 || true
     printf '[herdr-desktop-setup] Switched Herdr Desktop layout to "%s".\n' "$LAYOUT_NAME"
   fi
 elif [ "$UNINSTALL" -eq 0 ]; then
