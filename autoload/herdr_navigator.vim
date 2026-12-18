@@ -1524,8 +1524,11 @@ function! herdr_navigator#config_snippet() abort
   let l:amount_flag = !empty(l:amt_str) ? (' --amount ' . l:amt_str) : ''
   let l:nav_bin_sh = s:shell_quote(s:plugin_root . '/bin/herdr-nav')
   let l:root_sh = s:sanitize_comment(s:shell_quote(s:plugin_root))
+  let l:desktop_setup_sh = s:sanitize_comment(s:shell_quote(s:plugin_root . '/bin/herdr-desktop-setup.sh'))
   let l:desktop_note = (!empty($HC_TERMINAL_ID) && empty($HERDR_PANE_ID))
-        \ ? '# Note: Herdr Desktop ($HC_TERMINAL_ID) detected; ~/.config/herdr/config.toml and herdr-nav apply to Herdr TUI only.'
+        \ ? "# Note: Herdr Desktop ($HC_TERMINAL_ID) detected; ~/.config/herdr/config.toml and herdr-nav apply to Herdr TUI only.\n"
+        \   . "# For bidirectional Herdr Desktop navigation (add --with-prefix for TUI Ctrl+a split/tab parity), run:\n"
+        \   . '#   sh ' . l:desktop_setup_sh . ' [--with-prefix]'
         \ : ''
   if l:has_custom
     let l:lines = []

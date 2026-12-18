@@ -55,11 +55,27 @@ passthrough: >lua
 Classic Vim (vim-plug): >vim
     Plug 'gdtknight/vim-herdr-navigator', { 'do': 'make' }
 <
-Link the Herdr plugin once: >sh
+Link the Herdr TUI plugin once: >sh
     herdr plugin link /path/to/vim-herdr-navigator
 <
 Run `:HerdrNavigatorConfig` inside Neovim/Vim to print the exact TOML
 keybinding snippets for `~/.config/herdr/config.toml`.
+
+For Herdr Desktop (`herdr-app`), Editor -> Desktop navigation works out of
+the box whenever `$HC_TERMINAL_ID` is set. For bidirectional `Ctrl+h/j/k/l`
+(and optional `Ctrl+a` Herdr TUI split/zoom/resize/tab parity), install the
+bundled mods safely into `~/.config/herdr-app`: >sh
+    make -C /path/to/vim-herdr-navigator install-desktop
+    # Or include Ctrl+a prefix split/zoom/resize/tab parity:
+    make -C /path/to/vim-herdr-navigator install-desktop-prefix
+    # Preview or uninstall:
+    sh /path/to/vim-herdr-navigator/bin/herdr-desktop-setup.sh --dry-run
+    make -C /path/to/vim-herdr-navigator uninstall-desktop
+<
+Shipped layouts (`main`, `terminals`, `win98`) are never modified; `vim-nav`
+is mounted into a cloned personal layout (`main-vim-nav`) and `keys.json` is
+backed up before merging. Press `Ctrl+Alt+Shift+Esc` in Herdr Desktop to
+reset layout and keys at any time.
 
 ==============================================================================
 3. COMMANDS                                         *herdr-navigator-commands*

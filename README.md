@@ -119,6 +119,34 @@ command = "/path/to/vim-herdr-navigator/bin/herdr-nav --key alt+h left"
 
 ---
 
+### 3. Herdr Desktop 연결 (`herdr-app`)
+
+Herdr Desktop 안에서 Neovim/Vim을 열면 `$HC_TERMINAL_ID`가 자동 감지되어 **에디터 → Herdr Desktop pane** 방향(`Ctrl+h/j/k/l` → `herdr-app do pane.go`)은 별도 설정 없이 즉시 동작.  
+반대 방향(**일반 터미널 pane → Neovim/Vim**)까지 단일 `Ctrl+h/j/k/l`로 통일하려면 번들 `herdr-desktop/mods/` 설치 스크립트 실행:
+
+```bash
+# 1) 양방향 Ctrl+h/j/k/l 스마트 라우터(vim-nav)만 설치
+make -C ~/.local/share/nvim/lazy/vim-herdr-navigator install-desktop
+
+# 2) Herdr TUI 스타일 Ctrl+a prefix(분할·줌·리사이즈·탭)까지 함께 통일
+make -C ~/.local/share/nvim/lazy/vim-herdr-navigator install-desktop-prefix
+
+# 미리보기(--dry-run) / 제거(--uninstall)
+sh ~/.local/share/nvim/lazy/vim-herdr-navigator/bin/herdr-desktop-setup.sh --dry-run --with-prefix
+make -C ~/.local/share/nvim/lazy/vim-herdr-navigator uninstall-desktop
+```
+
+- **동작 원리**:
+  - `vim-nav` 모드(`~/.config/herdr-app/mods/vim-nav/`)가 포커스된 pane의 프로그램을 판별해 `nvim`/`vim`이면 `terminal.send_key`로 키 전달, 일반 셸/에이전트면 `pane.go` 실행.
+  - 원본 기본 레이아웃(`main.json`)은 수정하지 않고 개인 복제본(`main-vim-nav.json`)에만 안전 마운트하며, `keys.json` 수정 전 타임스탬프 백업(`keys.json.bak-*`) 자동 생성.
+  - 커스텀 키·리사이즈 픽셀·패스스루 프로그램 지원: `bin/herdr-desktop-setup.sh --key-left alt-h ... --resize-px 60 --passthrough lazygit,k9s`.
+- **`--with-prefix` 추가 단축키** (`tmux-prefix` 팝업 HUD, Herdr TUI 호환):
+  - `Ctrl+a` → `|` (수직 분할), `-` (수평 분할), `m` (줌 토글), `Shift+H/J/K/L` (리사이즈 40px), `Shift+R` (연속 리사이즈 모드: `h/j/k/l`, `Esc`/`Enter` 종료), `<`/`>` (탭 순서 이동), `,` (탭 이름 변경), `c` (새 탭), `x` (pane 닫기), `Ctrl+a` (원키 전달)
+  - 직결 탭 단축키: `Ctrl+Alt+h` (이전 탭), `Ctrl+Alt+l` (다음 탭), `Ctrl+Alt+x` (탭 닫기)
+- **복구**: `make uninstall-desktop` 또는 Herdr Desktop 내장 탈출 키 `Ctrl+Alt+Shift+Esc`로 즉시 순정 복구 가능.
+
+---
+
 ## 옵션
 
 ### Neovim (`require("herdr_navigator").setup({ ... })`)
